@@ -1,0 +1,16 @@
+build/
+__pycache__/
+.pytest_cache/
+gradframe/_core*
+*.tar.gz
+tests/gxbeam/cases.json
+tests/gxbeam/sections.json
+.cache/
+*.so
+# Not needed: only the Eigen headers and licences are kept
+third_party/spectra-*/
+third_party/eigen-*/*
+!third_party/eigen-*/Eigen/
+!third_party/eigen-*/COPYING.*
+!third_party/eigen-*/LICENSE
+!third_party/eigen-*/README.md
