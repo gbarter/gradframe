@@ -25,5 +25,9 @@ test = [
 [project.urls]
 Repository = "https://github.com/gbarter/gradframe"
 
+# on Windows use Visual C++, which Python itself is built with, even if gcc is on the path
+[tool.meson-python.args]
+setup = ["--vsenv"]
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
