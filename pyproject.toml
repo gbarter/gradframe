@@ -14,12 +14,13 @@ dependencies = ["numpy", "scipy"]
 
 [project.optional-dependencies]
 openmdao = ["openmdao"]
-# the comparison programs are optional: their tests are skipped when they are missing
+# the comparison programs are optional: their tests are skipped when they are missing.
+# pip compiles wisdem-pyframe3dd on Python 3.13 and newer
 test = [
   "pytest",
   "openmdao",
   "pybmodes; python_version >= '3.11'",
-  "wisdem-pyframe3dd; python_version < '3.13'",
+  "wisdem-pyframe3dd",
 ]
 
 [project.urls]

@@ -2,14 +2,15 @@ import os
 import platform
 import sys
 from collections import Counter
+from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
-# `make` puts the extension next to the sources: test those.  Otherwise test the installed
+# `make` puts the extension next to the sources: test those if built for this Python.  Otherwise test the installed
 # package, which the sources would hide when pytest runs from the root of the repository.
 sys.path[:] = [p for p in sys.path if Path(p or ".").resolve() != ROOT]
-if any((ROOT / "gradframe").glob("_core*")):
+if any((ROOT / "gradframe" / f"_core{s}").exists() for s in EXTENSION_SUFFIXES):
     sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(HERE))
 

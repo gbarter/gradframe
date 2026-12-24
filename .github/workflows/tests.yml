@@ -28,10 +28,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.10", "3.12", "3.14"]
-        # Mac machines are scarce on GitHub, so run fewer jobs there
-        exclude:
-          - {os: macos-latest, python: "3.10"}
+        python: ["3.13", "3.14"]
     steps:
       - uses: actions/checkout@v7
       - name: Get the BModes certification cases
@@ -70,9 +67,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
-        python: ["3.11", "3.13"]
-        exclude:
-          - {os: macos-latest, python: "3.11"}
+        python: ["3.13", "3.14"]
     steps:
       - uses: actions/checkout@v7
       - name: Get the BModes certification cases
@@ -87,12 +82,15 @@ jobs:
           activate-environment: gradframe
           python-version: ${{ matrix.python }}
           conda-remove-defaults: true
-      # everything comes from conda-forge, including the compilers; pip only runs the build
+      # Everything gradframe needs comes from conda-forge, including the compilers; pip only runs
+      # the build.  pyFrame3DD is not on conda-forge and is only used for comparison in the tests.
       - name: Build and install
         run: |
           set -o pipefail
           python -m pip install . --no-build-isolation --no-deps -v 2>&1 | tee build.log
           python -m pip check
+      - name: Install pyFrame3DD for comparison
+        run: python -m pip install wisdem-pyframe3dd --no-build-isolation --no-deps
       - name: Test
         run: |
           python -c "import sys; v = '%d.%d' % sys.version_info[:2]; assert v == '${{ matrix.python }}', v"
