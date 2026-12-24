@@ -30,6 +30,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.10", "3.12", "3.14"]
+        # Mac machines are scarce on GitHub, so run fewer jobs there
+        exclude:
+          - {os: macos-latest, python: "3.10"}
     steps:
       - uses: actions/checkout@v7
       - name: Get the BModes certification cases
@@ -64,6 +67,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest, macos-latest]
         python: ["3.11", "3.13"]
+        exclude:
+          - {os: macos-latest, python: "3.11"}
     steps:
       - uses: actions/checkout@v7
       - name: Get the BModes certification cases

@@ -1,5 +1,6 @@
 import os
 import sys
+from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -18,12 +19,14 @@ def pytest_report_header():
 
 
 def pytest_terminal_summary(terminalreporter):
-    """On GitHub, show the outcome and any failures on the summary page of the run."""
+    """On GitHub, show the outcome, skips and failures on the summary page of the run."""
     if "GITHUB_ACTIONS" not in os.environ:
         return
     stats = terminalreporter.stats
     counts = ", ".join(f"{len(stats[k])} {k}" for k in ("passed", "failed", "error", "skipped") if k in stats)
-    terminalreporter.write_line(f"\n::notice title=Tests::{counts}")
+    why = Counter(r.longrepr[2] if isinstance(r.longrepr, tuple) else str(r.longrepr) for r in stats.get("skipped", []))
+    lines = [counts] + [f"{n} x {reason}" for reason, n in why.items()]
+    terminalreporter.write_line("\n::notice title=Tests::" + "%0A".join(x.replace("\n", " ") for x in lines))
     for r in (stats.get("failed", []) + stats.get("error", []))[:8]:
         text = str(r.longrepr)[-1500:].replace("%", "%25").replace("\r", "").replace("\n", "%0A")
         terminalreporter.write_line(f"::error title={r.nodeid.replace('::', ' ')}::{text}")
