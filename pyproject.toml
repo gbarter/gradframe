@@ -1,0 +1,29 @@
+[build-system]
+build-backend = "mesonpy"
+requires = ["meson-python>=0.17", "nanobind>=2.4"]
+
+[project]
+name = "gradframe"
+dynamic = ["version"]
+description = "Static, modal and buckling analysis of 3D frames, towers, blades and floating structures, with exact Jacobians"
+readme = "README.md"
+requires-python = ">=3.10"
+license = "Apache-2.0"
+license-files = ["LICENSE", "third_party/eigen-5.0.1/COPYING.*"]
+dependencies = ["numpy", "scipy"]
+
+[project.optional-dependencies]
+openmdao = ["openmdao"]
+# the comparison programs are optional: their tests are skipped when they are missing
+test = [
+  "pytest",
+  "openmdao",
+  "pybmodes; python_version >= '3.11'",
+  "wisdem-pyframe3dd; python_version < '3.13'",
+]
+
+[project.urls]
+Repository = "https://github.com/gbarter/gradframe"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

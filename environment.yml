@@ -1,0 +1,18 @@
+# Development and test environment:  conda env create -f environment.yml
+name: gradframe
+channels:
+  - conda-forge
+dependencies:
+  - python
+  - pip
+  # build
+  - cxx-compiler
+  - meson-python >=0.17
+  - nanobind >=2.4
+  # run
+  - numpy
+  - scipy
+  # test
+  - pytest
+  - openmdao
+  - pybmodes

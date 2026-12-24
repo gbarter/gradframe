@@ -14,3 +14,6 @@ third_party/eigen-*/*
 !third_party/eigen-*/COPYING.*
 !third_party/eigen-*/LICENSE
 !third_party/eigen-*/README.md
+dist/
+bmodes-reference/
+build.log

@@ -2,23 +2,28 @@ project('gradframe', 'cpp', version: '0.1.0.dev0', license: 'Apache-2.0',
   meson_version: '>=1.3',
   default_options: ['cpp_std=c++17', 'buildtype=release', 'b_ndebug=if-release'])
 
+cpp = meson.get_compiler('cpp')
 py = import('python').find_installation(pure: false)
-nb_dir = run_command(py, '-c',
-  'import nanobind, os; print(os.path.dirname(nanobind.__file__))', check: true).stdout().strip()
 
 eigen = declare_dependency(include_directories: include_directories('third_party/eigen-5.0.1', is_system: true),
   compile_args: ['-DEIGEN_MPL2_ONLY'])
 
-core = static_library('gradframe_core', 'src/model.cpp', dependencies: eigen, pic: true)
+# large template instantiations exceed the default section limit of Visual C++
+big = cpp.get_id() in ['msvc', 'clang-cl'] ? ['/bigobj'] : []
 
-# nanobind's own sources are compiled directly so the build needs no network.
-nb_lib = static_library('nanobind', nb_dir / 'src' / 'nb_combined.cpp', pic: true,
+core = static_library('gradframe_core', 'src/model.cpp', dependencies: eigen, cpp_args: big, pic: true)
+
+# nanobind's own sources are compiled directly so the build needs neither CMake nor a network.
+nb = run_command(py, '-c', 'import nanobind as n; print(n.source_dir()); print(n.include_dir())',
+  check: true).stdout().strip().split('\n')
+nb_src = nb[0].strip()
+nb_inc = include_directories(nb[1].strip(), nb_src / '../ext/robin_map/include', is_system: true)
+nb_lib = static_library('nanobind', nb_src / 'nb_combined.cpp', include_directories: nb_inc, pic: true,
   dependencies: py.dependency(), override_options: ['warning_level=0'],
-  cpp_args: ['-DNB_COMPACT_ASSERTIONS', '-fno-strict-aliasing',
-    '-I' + nb_dir / 'include', '-I' + nb_dir / 'ext/robin_map/include'])
+  cpp_args: big + ['-DNB_COMPACT_ASSERTIONS'] + cpp.get_supported_arguments('-fno-strict-aliasing'))
 
 py.extension_module('_core', 'src/bindings.cpp', link_with: [core, nb_lib],
-  dependencies: [eigen, py.dependency()],
-  cpp_args: ['-isystem' + nb_dir / 'include'],
+  dependencies: [eigen, py.dependency()], include_directories: nb_inc, cpp_args: big,
   subdir: 'gradframe', install: true)
-py.install_sources(['gradframe/__init__.py', 'gradframe/frame.py', 'gradframe/modes.py', 'gradframe/omdao.py', 'gradframe/sections.py', 'gradframe/bmodes.py'], subdir: 'gradframe')
+py.install_sources('gradframe/__init__.py', 'gradframe/bmodes.py', 'gradframe/frame.py', 'gradframe/modes.py',
+  'gradframe/omdao.py', 'gradframe/sections.py', subdir: 'gradframe')

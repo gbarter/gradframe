@@ -1,25 +1,43 @@
 # gradframe
 
+[![Tests](https://github.com/gbarter/gradframe/actions/workflows/tests.yml/badge.svg)](https://github.com/gbarter/gradframe/actions/workflows/tests.yml)
+
 Static, modal and buckling analysis of 3D frames, towers, blades and floating
 structures, with exact Jacobians of every output with respect to every input.
 The aim is to combine what pyFrame3DD and pyBModes do in one small C++17 library
 that is easy to call from Python.
 
 Status: under development. The solver, derivatives and OpenMDAO component are
-tested; packaging and a standalone executable are still to come.
+tested; released packages and a standalone executable are still to come.
 
-## Build and test
+## Install
 
-Needs a C++17 compiler, Meson, Ninja, NumPy and nanobind. The Eigen headers are included
-in `third_party/eigen-5.0.1`.
+From a copy of the repository, with a C++17 compiler (Visual Studio 2022 or newer on Windows):
 
 ```sh
-make        # build and place the extension next to the Python package
-make test
+python -m pip install .
 ```
 
-So far this has only been built on macOS (arm64). `meson.build` still has
-compiler flags that MSVC does not accept.
+or with everything, including the compiler, from conda-forge:
+
+```sh
+conda env create -f environment.yml
+conda activate gradframe
+python -m pip install . --no-build-isolation --no-deps
+```
+
+The Eigen headers are included in `third_party/eigen-5.0.1`; nanobind and Meson are fetched
+by pip or Conda.
+
+## Test
+
+```sh
+python -m pytest            # python -m pip install ".[test]" adds what the tests use
+```
+
+For development on macOS or Linux, `make` builds next to the sources and `make test` runs the
+tests there. Every push is built and tested on Linux, Windows and macOS with packages from
+PyPI and from conda-forge (`.github/workflows/tests.yml`).
 
 ## Example
 
