@@ -1,4 +1,5 @@
 import os
+import platform
 import sys
 from collections import Counter
 from pathlib import Path
@@ -25,7 +26,7 @@ def pytest_terminal_summary(terminalreporter):
     stats = terminalreporter.stats
     counts = ", ".join(f"{len(stats[k])} {k}" for k in ("passed", "failed", "error", "skipped") if k in stats)
     why = Counter(r.longrepr[2] if isinstance(r.longrepr, tuple) else str(r.longrepr) for r in stats.get("skipped", []))
-    lines = [counts] + [f"{n} x {reason}" for reason, n in why.items()]
+    lines = [f"Python {platform.python_version()}, {platform.system()} {platform.machine()}: {counts}"] + [f"{n} x {reason}" for reason, n in why.items()]
     terminalreporter.write_line("\n::notice title=Tests::" + "%0A".join(x.replace("\n", " ") for x in lines))
     for r in (stats.get("failed", []) + stats.get("error", []))[:8]:
         text = str(r.longrepr)[-1500:].replace("%", "%25").replace("\r", "").replace("\n", "%0A")

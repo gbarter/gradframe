@@ -13,10 +13,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
-defaults:
-  run:
-    shell: bash -el {0}
-
 env:
   BMODES_DIR: ${{ github.workspace }}/bmodes-reference
 
@@ -25,6 +21,9 @@ jobs:
     name: PyPI, ${{ matrix.os }}, Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -53,7 +52,9 @@ jobs:
           wheel=$(ls dist/*.whl)
           python -m pip install "${wheel}[test]"
       - name: Test
-        run: python -m pytest -rs
+        run: |
+          python -c "import sys; v = '%d.%d' % sys.version_info[:2]; assert v == '${{ matrix.python }}', v"
+          python -m pytest -rs
       - name: Report build errors
         if: failure()
         run: grep -iE "error|fatal" build.log | head -20 | sed 's/^/::error::/' || true
@@ -62,6 +63,9 @@ jobs:
     name: Conda, ${{ matrix.os }}, Python ${{ matrix.python }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash -el {0}  # a login shell activates the environment
     strategy:
       fail-fast: false
       matrix:
@@ -90,7 +94,9 @@ jobs:
           python -m pip install . --no-build-isolation --no-deps -v 2>&1 | tee build.log
           python -m pip check
       - name: Test
-        run: python -m pytest -rs
+        run: |
+          python -c "import sys; v = '%d.%d' % sys.version_info[:2]; assert v == '${{ matrix.python }}', v"
+          python -m pytest -rs
       - name: Report build errors
         if: failure()
         run: grep -iE "error|fatal" build.log | head -20 | sed 's/^/::error::/' || true
