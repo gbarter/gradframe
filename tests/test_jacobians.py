@@ -1,7 +1,7 @@
-"""Every analytic derivative against fourth-order finite differences."""
+"""Every analytic derivative against complex step, and a part of them against fourth-order finite differences."""
 import numpy as np
 import pytest
-from helpers import STEEL, check_jacobian, kitchen_sink
+from helpers import STEEL, check_jacobian, complex_step, kitchen_sink
 
 from gradframe import Frame, tube
 
@@ -35,7 +35,9 @@ def static_outputs(m):
 @pytest.mark.parametrize("options", [{}, dict(shear=False), dict(load_stiffness=False, wagner=False)])
 def test_static_jacobian(general, geometric, options):
     m = kitchen_sink(general, geometric, options=options).build(stations=(0.0, 0.3, 0.85, 1.0))
-    check_jacobian(m, static_outputs, lambda m, n: m.jacobian(STATIC, n), tol=1e-7, groups=GROUPS)
+    check_jacobian(m, static_outputs, lambda m, n: m.jacobian(STATIC, n), groups=GROUPS)
+    if not options:
+        check_jacobian(m, static_outputs, lambda m, n: m.jacobian(STATIC, n), tol=1e-7, rel=1e-4, groups=GROUPS)
 
 
 @pytest.mark.parametrize("general", [False, True])
@@ -55,21 +57,23 @@ def test_modal_jacobian(general, geometric, symmetric):
         assert np.min(np.diff(r.freq) / r.freq[1:]) > 1e-3  # well separated, so derivatives exist
         return m.jacobian(["freq", "shapes"], names)
 
-    check_jacobian(m, outputs, analytic, tol=2e-5, groups=GROUPS)
+    check_jacobian(m, outputs, analytic, groups=GROUPS)
+    if general and not symmetric:
+        check_jacobian(m, outputs, analytic, tol=2e-5, rel=1e-4, groups=GROUPS)
 
 
 def test_lumped_mass_modal_jacobian():
     m = kitchen_sink(True, True, options=dict(lumped_mass=True)).build()
     check_jacobian(m, lambda m: {"freq": m.modes(5).freq},
-                   lambda m, n: (m.modes(5), m.jacobian("freq", n))[1], tol=1e-6, groups=GROUPS)
+                   lambda m, n: (m.modes(5), m.jacobian("freq", n))[1], groups=GROUPS)
 
 
 @pytest.mark.parametrize("general", [False, True])
 def test_buckling_jacobian(general):
     m = kitchen_sink(general, False, rotating=False, symmetric_support=True).build()
-    check_jacobian(m, lambda m: {"buckling": m.buckling(3)[0]},
-                   lambda m, n: (m.buckling(3), m.jacobian("buckling", n))[1], tol=1e-5,
-                   groups={"buckling": np.abs})
+    for k in ({}, dict(tol=1e-5, rel=1e-4)):
+        check_jacobian(m, lambda m: {"buckling": m.buckling(3)[0]},
+                       lambda m, n: (m.buckling(3), m.jacobian("buckling", n))[1], groups={"buckling": np.abs}, **k)
 
 
 def symmetric_tower(n=8, **kw):
@@ -105,6 +109,7 @@ def test_repeated_modes_have_usable_derivatives():
         rows = (i[:, None] * n + np.arange(n)).ravel()
         return {(o, w): J[o, w][i if o == "freq" else rows] for o, w in J}
 
+    check_jacobian(m, outputs, analytic, names=["section", "case0.gravity"], groups=GROUPS)
     check_jacobian(m, outputs, analytic, names=["section", "case0.gravity"], tol=2e-5, groups=GROUPS,
                    rel=1e-2)  # a small step barely splits the pair and only measures round-off
 
@@ -137,26 +142,34 @@ def test_polynomial_jacobian(label):
         r = m.modes(6)
         return {"c": r.polynomial(label).coeffs}
 
-    check_jacobian(m, outputs, analytic, names=["section", "case0.gravity"], tol=1e-5)
+    check_jacobian(m, outputs, analytic, names=["section", "case0.gravity"], tol=1e-9)
     # moving nodes along the axis changes the span coordinate itself
     z = np.arange(13) * 3 + 2
-    fd = []
-    x0 = m.get("xyz")
-    for i in z:
-        c = []
-        for s in (1, -1, 2, -2):
-            x = x0.copy(); x.ravel()[i] += s * 1e-3
-            c.append(outputs(m.set("xyz", x))["c"])
-        fd.append((8 * (c[0] - c[1]) - (c[2] - c[3])) / 12e-3)
-    m.set("xyz", x0)
+    cs, _ = complex_step(m, "xyz", outputs)
     J = analytic(m, ["xyz"])["c", "xyz"][:, z]
-    np.testing.assert_allclose(J, np.array(fd).T, atol=1e-5 * np.abs(J).max())
+    np.testing.assert_allclose(J, cs["c"][:, z], atol=1e-9 * np.abs(J).max())
+
+
+def test_complex_input():
+    """Real parts of all results are those of real input, and real input ends the use of complex numbers."""
+    m = kitchen_sink(True, True).build()
+    before, q = static_outputs(m), m.modes(4)
+    v = m.get("section")
+    m.set("section", v * (1 + 1e-40j))
+    after, c = static_outputs(m), m.modes(4)
+    for k in before:
+        assert np.iscomplexobj(after[k])
+        np.testing.assert_allclose(np.real(after[k]), before[k], rtol=1e-9, atol=1e-9 * np.abs(before[k]).max())
+    np.testing.assert_array_equal(np.real(c.freq), q.freq)
+    assert c.labels == q.labels and np.iscomplexobj(m.get("section"))
+    m.set("section", v)
+    assert not np.iscomplexobj(m.get("section")) and isinstance(m.mass, float) and not np.iscomplexobj(m.static().disp)
 
 
 def test_vertical_member_is_differentiable():
     """Tilting a vertical member must not hit a coordinate singularity."""
     m = symmetric_tower(n=3).build()
-    check_jacobian(m, static_outputs, lambda m, n: m.jacobian(STATIC, n), names=["xyz"], tol=1e-7, groups=GROUPS)
+    check_jacobian(m, static_outputs, lambda m, n: m.jacobian(STATIC, n), names=["xyz"], groups=GROUPS)
 
 
 def test_multiple_cases_are_independent():

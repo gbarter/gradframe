@@ -248,15 +248,17 @@ def test_dimension_derivatives_through_the_model():
 
         def freq(h):
             p = pontoon.update(**{k: pontoon.params[k] + h})
-            S, E_ = base.copy(), base_mass.copy()
+            S, E_ = base.astype(p.values.dtype), base_mass.astype(p.values.dtype)
             S[elems] = p.values
             E_[which, 1:] = p.bulkhead(0.02).values
             return m.set("section", S).set("element_mass", E_).modes(9).freq
         h = 1e-4 * pontoon.params[k][0]
         fd = (freq(h) - freq(-h)) / (2 * h)
+        cs = freq(1e-40j).imag / 1e-40
         simple = np.diff(q.freq, prepend=0, append=1e9)  # skip near-repeated pairs
         ok = np.minimum(simple[:-1], simple[1:]) > 1e-3 * q.freq
         np.testing.assert_allclose(total[ok], fd[ok], atol=2e-5 * np.abs(fd).max() + 1e-9)
+        np.testing.assert_allclose(total[ok], cs[ok], rtol=1e-8, atol=1e-9 * np.abs(cs).max())
         assert ok.sum() >= 3
 
 
@@ -272,20 +274,11 @@ def test_openmdao_section_component():
     p = om.Problem(reports=False)
     p.model.add_subsystem("sec", SectionComp(model=m, sections={"leg": (s, np.arange(n))}, dimensions=["width", "depth", "t", "stringer_h"]), promotes=["*"])
     p.model.add_subsystem("frame", FrameComp(model=m, inputs=["section"], outputs=["mass", "freq"], n_modes=4), promotes=["*"])
-    p.setup()
+    p.setup(force_alloc_complex=True)
     p.run_model()
     of, wrt = ["mass", "freq"], ["leg_width", "leg_depth", "leg_t", "leg_stringer_h"]
-    J = p.compute_totals(of, wrt)
-    for w in wrt:
-        v = p[w].copy()
-        for i in range(n):
-            y = []
-            for sgn in (1, -1):
-                x = v.copy()
-                x[i] += sgn * 1e-5 * v[i]
-                p[w] = x
-                p.run_model()
-                y.append([p[o].copy() for o in of])
-            p[w] = v
-            for o, a, b in zip(of, *y):
-                np.testing.assert_allclose(J[o, w][:, i], (a - b) / (2e-5 * v[i]), atol=1e-5 * np.abs(J[o, w]).max())
+    for data in (p.check_totals(of, wrt, method="cs", out_stream=None), p.check_partials(method="cs", out_stream=None)["sec"]):
+        for key, d in data.items():
+            f = d["J_fd"]
+            assert np.abs(f).max() > 0
+            np.testing.assert_allclose(d["J_fwd"] if "J_fwd" in d else d["J_rev"], f, atol=1e-9 * np.abs(f).max(), err_msg=str(key))

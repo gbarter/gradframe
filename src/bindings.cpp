@@ -3,6 +3,7 @@
 #include <nanobind/eigen/sparse.h>
 #include <nanobind/nanobind.h>
 #include <nanobind/stl/array.h>
+#include <nanobind/stl/complex.h>
 #include <nanobind/stl/map.h>
 #include <nanobind/stl/pair.h>
 #include <nanobind/stl/string.h>
@@ -67,6 +68,10 @@ NB_MODULE(_core, m) {
       .def_ro("energy", &ModalInfo::energy)
       .def_ro("rigid", &ModalInfo::rigid)
       .def_ro("elastic", &ModalInfo::elastic);
+  nb::class_<ComplexStatic>(m, "ComplexStatic")
+      .def_ro("u", &ComplexStatic::u).def_ro("reactions", &ComplexStatic::reactions).def_ro("end_forces", &ComplexStatic::end_forces)
+      .def_ro("section_forces", &ComplexStatic::section_forces).def_ro("section_disp", &ComplexStatic::section_disp);
+  nb::class_<ComplexModes>(m, "ComplexModes").def_ro("lam", &ComplexModes::lam).def_ro("phi", &ComplexModes::phi);
   nb::class_<Model>(m, "Model")
       .def(nb::init<const ModelDef&>())
       .def("names", &Model::names)
@@ -81,6 +86,9 @@ NB_MODULE(_core, m) {
       .def("mass_properties", &Model::mass_properties)
       .def("rigid_mass_matrix", &Model::rigid_mass_matrix)
       .def("jacobian", &Model::jacobian, "outputs"_a, "case"_a, "cols"_a)
+      .def("complex_static", &Model::complex_static, "case"_a, "params"_a)
+      .def("complex_modes", &Model::complex_modes, "params"_a, "buckling"_a)
+      .def("complex_mass", &Model::complex_mass, "params"_a)
       .def("stiffness", &Model::stiffness)
       .def("mass_matrix", &Model::mass_matrix, "case"_a = -1);
   nb::class_<PolyFit>(m, "PolyFit")

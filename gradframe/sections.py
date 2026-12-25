@@ -162,10 +162,10 @@ class Section:
     """Section properties of n elements as functions of their dimensions.  See box, cylinder."""
 
     def __init__(self, shape, params, options):
-        params = {k: np.asarray(v, float) for k, v in params.items() if v is not None}
+        params = {k: np.asarray(v, complex if np.iscomplexobj(v) else float) for k, v in params.items() if v is not None}
         n = max(v.size for v in params.values())
         self.params = {k: np.broadcast_to(v.ravel() if v.ndim else v, n).copy() for k, v in params.items()}
-        bad = [k for k, v in self.params.items() if np.any(~(v > 0))]
+        bad = [k for k, v in self.params.items() if np.any(~(v.real > 0))]
         if bad:
             raise ValueError(f"these dimensions must be positive: {bad}")
         self.shape, self.options, self.n = shape, options, n
@@ -188,7 +188,7 @@ class Section:
         return Section(self.shape, {**self.params, **params}, self.options)
 
     def _matrices(self, at):
-        S = np.zeros((self.n, 6, 6))
+        S = np.zeros((self.n, 6, 6), self.values.dtype)
         S[:, _IU[0], _IU[1]] = self.values[:, at:at + 21]
         return S + np.triu(S, 1).transpose(0, 2, 1)
 
@@ -211,7 +211,7 @@ class Section:
 
     def jacobian(self):
         """{dimension: d(values)/d(dimension), shape (n, 42)}, element by element."""
-        return self._complex_step(self._pack, self.params)
+        return self._complex_step(self._pack, {k: v.real for k, v in self.params.items()})
 
     def chain(self, J, elems=None):
         """d(output)/d(dimension) from J = d(output)/d(section) of a model.

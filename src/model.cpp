@@ -6,6 +6,7 @@
 #include <functional>
 #include <random>
 #include <stdexcept>
+#include <type_traits>
 
 namespace gf {
 
@@ -1005,6 +1006,154 @@ JacMap Model::jacobian(const std::vector<std::string>& outputs, int lc, const IV
   if (w_phi) out["phi"] = dphi;
   if (w_cp) out["mode_coupling"] = coup;
   return out;
+}
+
+// ---- complex step ----------------------------------------------------------
+// The real solution is kept, and the imaginary parts follow from the equations in complex arithmetic.  They are linear
+// in the imaginary parts of the input, because the step is tiny, so that a repeated correction is only refinement.
+template <class F>
+void Model::complex_kernels(int lc, const VecC& p, const VecC& u, const std::vector<double>* stations, F&& f) const {
+  auto inputs = [&](const IVec& idx) {
+    std::vector<Complex> x(idx.size());
+    for (size_t i = 0; i < idx.size(); ++i) x[i] = idx[i] == kUnused ? Complex(0.0) : Complex(idx[i] < 0 ? u(-1 - idx[i]) : p(idx[i]));
+    return x;
+  };
+  const LoadCaseDef& c = d_.cases[lc];
+  for (int e = 0; e < int(d_.conn.size()); ++e) {
+    const IVec idx = elem_index(e, lc);
+    ElemFlags fl = flags(e, lc); fl.stations = stations ? stations : fl.stations;
+    ElemOut<Complex> o; linked_element(inputs(idx).data(), fl, o);
+    f(e, tail_dofs(idx, 12), o);
+  }
+  auto node = [&](const IVec& idx, bool spring, auto&& kernel) {
+    NodeOut<Complex> o; kernel(inputs(idx).data(), o);
+    f(spring ? -2 : -1, tail_dofs(idx, 6), o);
+  };
+  for (size_t i = 0; i < d_.mass_node.size(); ++i)
+    node(mass_index(int(i), lc), false, [&](const Complex* x, NodeOut<Complex>& o) { point_mass(x, d_.load_stiffness, c.geometric, c.rotating, o); });
+  for (size_t i = 0; i < d_.matrix_node.size(); ++i)
+    node(matrix_index(int(i)), true, [&](const Complex* x, NodeOut<Complex>& o) { node_matrix(x, c.geometric, o); });
+  for (size_t i = 0; i < c.arm_node.size(); ++i)
+    node(arm_index(int(i), lc), false, [&](const Complex* x, NodeOut<Complex>& o) { arm_force(x, d_.load_stiffness, c.geometric, o); });
+}
+
+namespace {
+template <class T> const auto& elastic_part(const ElemOut<T>& o) { return o.K0; }
+template <class T> const auto& elastic_part(const NodeOut<T>& o) { return o.K; }
+}  // namespace
+
+ComplexStatic Model::complex_static(int lc, const VecC& p) const {
+  const StaticState& st = static_.at(lc);
+  if (!st.solved || !st.converged) throw std::runtime_error("the static solution did not converge");
+  const int n = n_dof(), nf = int(free_.size()), nE = int(d_.conn.size()), ns = int(d_.stations.size());
+  const std::complex<double> I(0, 1);
+  ComplexStatic s;
+  s.u = st.u.cast<std::complex<double>>();
+  for (int i = 0; i < n; ++i) if (d_.fixed[i]) s.u(i) += I * p(oc_[lc].disp + i).imag();
+  Vec r0; SpMat KT;
+  residual(lc, st.u, r0, &KT);
+  const SpMat Kf = reduce(KT);
+  Lu lu;
+  if (nf) { lu.compute(Kf); if (lu.info() != Eigen::Success) throw std::runtime_error("singular tangent stiffness"); }
+  VecC r, own;
+  auto evaluate = [&]() {  // forces of all kernels, and those of nodal springs
+    r = -p.segment(oc_[lc].F, n); own = VecC::Zero(n);
+    complex_kernels(lc, p, s.u, nullptr, [&](int kind, const IVec& dof, const auto& o) {
+      for (size_t i = 0; i < dof.size(); ++i) { r(dof[i]) += o.r(int(i)).z; if (kind == -2) own(dof[i]) += o.r(int(i)).z; }
+    });
+  };
+  for (int it = 0; it < 3 && nf; ++it) {
+    evaluate();
+    Vec b(nf); for (int i = 0; i < nf; ++i) b(i) = -r(free_[i]).imag();
+    const Vec x = lu.solve(b);
+    for (int i = 0; i < nf; ++i) s.u(free_[i]) += I * x(i);
+  }
+  evaluate();
+  s.reactions = -own;
+  for (int i = 0; i < n; ++i) if (d_.fixed[i]) s.reactions(i) += r(i);
+  s.end_forces.resize(nE, 12); s.section_forces.resize(nE * ns, 6); s.section_disp.resize(nE * ns, 6);
+  complex_kernels(lc, p, s.u, &d_.stations, [&](int e, const IVec&, const auto& o) {
+    if constexpr (std::is_same_v<std::decay_t<decltype(o)>, ElemOut<Complex>>) {
+      for (int i = 0; i < 12; ++i) s.end_forces(e, i) = o.Q(i).z;
+      for (int k = 0; k < ns; ++k) for (int i = 0; i < 6; ++i) { s.section_forces(e * ns + k, i) = o.sF[k](i).z; s.section_disp(e * ns + k, i) = o.sD[k](i).z; }
+    }
+  });
+  return s;
+}
+
+ComplexModes Model::complex_modes(const VecC& p, bool buckling) const {
+  const EigenState& es = buckling ? buckling_ : modes_;
+  if (!es.solved) throw std::runtime_error("solve for modes first");
+  const int lc = es.load_case, nf = int(free_.size()), nm = es.n_requested;
+  const std::complex<double> I(0, 1);
+  using SpC = Eigen::SparseMatrix<std::complex<double>>;
+  std::vector<Eigen::Triplet<std::complex<double>>> ta, tb;
+  auto add = [&](auto& t, const IVec& dof, const auto& a, double f) {
+    for (int i = 0; i < a.rows(); ++i) for (int j = 0; j < a.cols(); ++j) {
+      const int r = to_free_[dof[i]], c = to_free_[dof[j]];
+      if (r >= 0 && c >= 0) t.emplace_back(r, c, f * a(i, j).z);
+    }
+  };
+  const bool geo = d_.cases[lc].geometric;
+  // without a static solution the matrices do not depend on the displacements
+  const VecC u = static_[lc].converged ? complex_static(lc, p).u : VecC(static_[lc].u.cast<std::complex<double>>());
+  complex_kernels(lc, p, u, nullptr, [&](int, const IVec& dof, const auto& o) {  // A x = lam B x
+    add(ta, dof, elastic_part(o), 1.0);
+    if (buckling) add(tb, dof, o.Kg, -1.0);
+    else { if (geo) add(ta, dof, o.Kg, 1.0); add(tb, dof, o.M, 1.0); }
+  });
+  SpC A(nf, nf), B(nf, nf);
+  A.setFromTriplets(ta.begin(), ta.end()); B.setFromTriplets(tb.begin(), tb.end());
+  const SpMat Ar = A.real(), Br = B.real();
+
+  auto part = [&](const Matd& full, int k) { Vec x(nf); for (int i = 0; i < nf; ++i) x(i) = full(free_[i], k); return x; };
+  ComplexModes out;
+  out.lam = es.lam.head(nm).cast<std::complex<double>>();
+  out.phi = es.phi.leftCols(nm).cast<std::complex<double>>();
+  for (int k = 0; k < nm; ++k) {
+    // Unknowns are the imaginary parts of the vector and of the eigenvalue.  Vectors of a repeated eigenvalue are
+    // held apart by the same conditions as in jacobian().
+    IVec grp;
+    for (int j = 0; j < int(es.lam.size()); ++j) if (es.group[j] == es.group[k]) grp.push_back(j);
+    const int c = int(grp.size());
+    const SpMat D = Ar - es.lam(k) * Br;
+    std::vector<Trip> t;
+    double scale = 0;
+    for (int o = 0; o < D.outerSize(); ++o) for (SpMat::InnerIterator it(D, o); it; ++it) { t.emplace_back(it.row(), it.col(), it.value()); scale = std::max(scale, std::abs(it.value())); }
+    Matd P(nf, c); for (int j = 0; j < c; ++j) P.col(j) = part(es.phi, grp[j]);
+    const Matd BP = Br * P;
+    const double sc = scale / BP.cwiseAbs().maxCoeff();
+    for (int j = 0; j < c; ++j) for (int i = 0; i < nf; ++i) if (BP(i, j) != 0.0) { t.emplace_back(i, nf + j, -sc * BP(i, j)); t.emplace_back(nf + j, i, -sc * BP(i, j)); }
+    SpMat S(nf + c, nf + c); S.setFromTriplets(t.begin(), t.end());
+    Lu lu; lu.compute(S);
+    if (lu.info() != Eigen::Success) throw std::runtime_error("singular eigenvector derivative system");
+    const Vec x0 = part(es.phi, k), y = part(es.psi, k);
+    std::complex<double> lam = es.lam(k);
+    VecC x = x0.cast<std::complex<double>>();
+    for (int it = 0; it < 3; ++it) {
+      const VecC Bx = B * x;
+      const Vec left = VecC(A * x - lam * Bx).imag();
+      lam += I * y.dot(left) / y.dot(Br * x0);
+      Vec rhs(nf + c);
+      rhs.head(nf) = -Vec(VecC(A * x - lam * Bx).imag());
+      for (int j = 0; j < c; ++j)  // x_j' B x_k stays 0 or 1; the change of B is shared by both vectors
+        rhs(nf + j) = sc * (P.col(j).dot(Vec(Bx.imag())) - 0.5 * P.col(j).dot(Vec((B * x0.cast<std::complex<double>>()).imag())));
+      const Vec dx = lu.solve(rhs);
+      x += I * dx.head(nf);
+    }
+    out.lam(k) = lam;
+    for (int i = 0; i < nf; ++i) out.phi(free_[i], k) = x(i);
+  }
+  return out;
+}
+
+VecC Model::complex_mass(const VecC& p) const {
+  VecC v = VecC::Zero(4);
+  complex_kernels(0, p, VecC::Zero(n_dof()), nullptr, [&](int kind, const IVec&, const auto& o) {
+    if (kind == -2) return;  // platforms are no part of the structure
+    v(0) += o.mass.z; for (int i = 0; i < 3; ++i) v(1 + i) += o.moment(i).z;
+  });
+  return v;
 }
 
 // ---- mode-shape polynomial -------------------------------------------------

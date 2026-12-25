@@ -1,4 +1,4 @@
-"""Shared models and a finite-difference checker."""
+"""Shared models and checkers of derivatives: complex step and finite differences."""
 import numpy as np
 
 from gradframe import Frame, isotropic_section_matrices, tube
@@ -117,6 +117,24 @@ def scales(model, name):
     return np.full(v.shape, s if s > 0 else 1.0)
 
 
+def complex_step(model, name, evaluate):
+    """Derivatives of evaluate(model) (a dict of arrays), exact to rounding because nothing is subtracted.
+
+    The real solution is that of the normal analysis, and the kernels are the same formulas in complex arithmetic.
+    An error in a formula is therefore not found; finite differences are kept for that.
+    """
+    v0, h = model.get(name), 1e-40
+    cols = {}
+    for i in range(v0.size):
+        v = v0.astype(complex)
+        v.ravel()[i] += 1j * h
+        for o, x in evaluate(model.set(name, v)).items():
+            assert np.iscomplexobj(x), o
+            cols.setdefault(o, []).append(np.imag(np.ravel(x)) / h)
+    model.set(name, v0)
+    return {o: np.array(c).T for o, c in cols.items()}, scales(model, name).ravel()
+
+
 def finite_difference(model, name, evaluate, rel=1e-4):
     """Fourth-order central differences of evaluate(model) (a dict of arrays)."""
     v0, sc = model.get(name), scales(model, name)
@@ -135,14 +153,17 @@ def finite_difference(model, name, evaluate, rel=1e-4):
     return {o: np.array(c).T for o, c in cols.items()}, sc.ravel()
 
 
-def check_jacobian(model, evaluate, analytic, names=None, tol=1e-6, rel=1e-4, groups=None):
-    """Compare every entry, scaled by input size and by the size of the output it belongs to."""
+def check_jacobian(model, evaluate, analytic, names=None, tol=1e-10, rel=None, groups=None):
+    """Compare every entry, scaled by input size and by the size of the output it belongs to.
+
+    With complex step, or with finite differences of the relative step rel.
+    """
     base = evaluate(model)
     names = names or list(model.inputs)
     J = analytic(model, names)
     worst = {}
     for n in names:
-        fd, sc = finite_difference(model, n, evaluate, rel)
+        fd, sc = finite_difference(model, n, evaluate, rel) if rel else complex_step(model, n, evaluate)
         for o, F in fd.items():
             A = J[o, n]
             assert A.shape == F.shape, (o, n, A.shape, F.shape)

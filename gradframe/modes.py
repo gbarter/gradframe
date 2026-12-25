@@ -92,7 +92,7 @@ class Modes:
     def _line(self, nodes):
         nodes = np.arange(self.model.n_nodes) if nodes is None else np.asarray(nodes, int)
         z = self.model.get("xyz")[nodes] @ self._axes()[2]
-        if np.any(np.diff(z) <= 0):
+        if np.any(np.diff(z.real) <= 0):
             raise ValueError("nodes must be ordered along the axis; pass the member's node list")
         return nodes, z
 
@@ -118,7 +118,14 @@ class Modes:
         h, H = z - z[0], z[-1] - z[0]
         slope = u[0, 3:] @ rot
         y = u[:, :3] @ d - u[0, :3] @ d - slope * h
-        f = _core.fit_polynomial(h / H, y)
+        f = _core.fit_polynomial(np.real(h / H), np.real(y))
+        c = np.array(f.c)
+        if np.iscomplexobj(h) or np.iscomplexobj(y):  # the least-squares solution in complex numbers
+            s, k = h / H, np.arange(2, 6)
+            A, b = s[:, None] ** k - s[:, None] ** 6, y / y[-1] - s**6
+            c = np.linalg.solve(A.T @ A, A.T @ b)
+            c = np.append(c, 1 - c.sum())
+            c = np.array(f.c) + 1j * c.imag
 
         def total(dphi, dxyz):  # dphi (nN*6, k), dxyz (nN*3, k)
             dp = dphi.reshape(self.model.n_nodes, 6, -1)[nodes]
@@ -129,7 +136,7 @@ class Modes:
             return f.dc_dy @ dy + f.dc_ds @ (dh / H - np.outer(h, dh[-1]) / H**2)
 
         tip = abs(y[-1]) / np.abs(y).max()
-        return PolynomialFit(mode, np.array(f.c), f.rms * tip, f.cond, tip, total)
+        return PolynomialFit(mode, c, f.rms * tip, f.cond, tip, total)
 
     def polynomial_jacobian(self, fit, wrt=None, shapes_jac=None):
         """Derivatives of the fitted coefficients, {input: (5, size)}."""
@@ -169,7 +176,7 @@ class Modes:
 def mac(a: Modes, b: Modes):
     """Mass-weighted modal assurance criterion between two sets of modes."""
     M = a.model._m.mass_matrix()
-    A, B = a.shapes.reshape(len(a.freq), -1), b.shapes.reshape(len(b.freq), -1)
+    A, B = a.shapes.real.reshape(len(a.freq), -1), b.shapes.real.reshape(len(b.freq), -1)
     MB = (M @ B.T)
     return (A @ MB) ** 2 / np.outer(np.einsum("ij,ij->i", A, (M @ A.T).T), np.einsum("ij,ji->i", B, MB))
 

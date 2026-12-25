@@ -73,7 +73,7 @@ class FrameComp(om.ExplicitComponent):
                     self._ref = q
                 else:
                     self._order, _ = track_modes(self._ref, q)
-                    A, B = self._ref.shapes.reshape(k, -1), q.shapes[self._order].reshape(k, -1)
+                    A, B = self._ref.shapes.real.reshape(k, -1), q.shapes[self._order].real.reshape(k, -1)
                     self._sign = np.where(np.einsum("ij,ij->i", A, (m._m.mass_matrix() @ B.T).T) < 0, -1.0, 1.0)
             res["freq"] = q.freq[self._order]
             res["shapes"] = q.shapes[self._order] * self._sign[:, None, None]
@@ -156,7 +156,7 @@ class SectionComp(om.ExplicitComponent):
             yield name, s.update(**{k: np.array(inputs[f"{name}_{k}"]) for k in dims}), elems, dims
 
     def compute(self, inputs, outputs):
-        out = self._base.copy()
+        out = self._base.astype(complex) if self.under_complex_step else self._base.copy()
         for _, s, elems, _ in self._updated(inputs):
             out[elems] = s.values
         outputs["section"] = out

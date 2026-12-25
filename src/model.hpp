@@ -1,4 +1,5 @@
 #pragma once
+#include "complex.hpp"
 #include "element.hpp"
 #include <Eigen/Sparse>
 #include <array>
@@ -65,6 +66,12 @@ struct ModalInfo {
 
 using JacMap = std::map<std::string, Matd>;
 
+// Results for parameters with tiny imaginary parts.  Real parts are those of the real solution.
+using VecC = Eigen::VectorXcd;
+using MatC = Eigen::MatrixXcd;
+struct ComplexStatic { VecC u, reactions; MatC end_forces, section_forces, section_disp; };
+struct ComplexModes { VecC lam; MatC phi; };
+
 class Model {
  public:
   explicit Model(const ModelDef& def);
@@ -89,6 +96,11 @@ class Model {
   // section_disp, mass, lam, phi, lam_buckling, mode_coupling.
   JacMap jacobian(const std::vector<std::string>& outputs, int lc, const IVec& cols);
 
+  // The solved load case and modes for parameters p whose real part is that of the model.
+  ComplexStatic complex_static(int lc, const VecC& p) const;
+  ComplexModes complex_modes(const VecC& p, bool buckling) const;
+  VecC complex_mass(const VecC& p) const;
+
   SpMat stiffness(int lc) const;  // full DOF, at the solved state
   SpMat mass_matrix(int lc = -1) const;  // lc < 0: undeflected
 
@@ -103,6 +115,7 @@ class Model {
   // Residual and (optionally) exact tangent at u.
   void residual(int lc, const Vec& u, Vec& r, SpMat* tangent) const;
   void matrices(int lc, const Vec& u, SpMat* K0, SpMat* Kg, SpMat* M, SpMat* Kel, SpMat* Ksup) const;
+  template <class F> void complex_kernels(int lc, const VecC& p, const VecC& u, const std::vector<double>* stations, F&& f) const;
   SpMat reduce(const SpMat& a) const;
   void eigen(const SpMat& K, const SpMat& B, bool modal, int n, double group_rtol, EigenState& st);
   void align_groups(EigenState& st, const SpMat& M) const;

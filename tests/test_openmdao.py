@@ -1,9 +1,10 @@
-"""The OpenMDAO component, checked with check_partials and in a small optimisation."""
+"""The OpenMDAO component, checked by complex step and in a small optimisation."""
 import numpy as np
 import pytest
 
 om = pytest.importorskip("openmdao.api")
-from helpers import STEEL, kitchen_sink, scales  # noqa: E402
+from openmdao.utils.assert_utils import assert_no_approx_partials  # noqa: E402
+from helpers import STEEL, kitchen_sink  # noqa: E402
 
 from gradframe import Frame, tube  # noqa: E402
 from gradframe.omdao import FrameComp  # noqa: E402
@@ -12,23 +13,18 @@ from gradframe.omdao import FrameComp  # noqa: E402
 def problem(model, **kw):
     p = om.Problem(reports=False)
     p.model.add_subsystem("frame", FrameComp(model=model, **kw), promotes=["*"])
-    p.setup(force_alloc_complex=False)
+    p.setup(force_alloc_complex=True)
     p.run_model()
     return p
 
 
-def check(p, model, tol):
-    """check_partials with a step suited to the size of each input."""
-    comp = p.model.frame
-    for n in comp._in:
-        opts = dict(step=1e-5 * float(np.median(scales(model, n))))
-        if n == "point_mass":  # mixes masses, offsets and inertias
-            opts = dict(step=1e-5, step_calc="rel_element", minimum_step=1e-5)
-        comp.set_check_partial_options(wrt=n.replace(".", "_"), form="central", **opts)
-    data = p.check_partials(out_stream=None, compact_print=True)["frame"]
-    for (of, wrt), d in data.items():
-        f, a = d["J_fd"], d["J_fwd"]
-        assert np.abs(f - a).max() <= tol * max(np.abs(f).max(), np.abs(a).max(), 1e-300), (of, wrt)
+def check(p, tol=1e-9):
+    """Compare the partial derivatives with complex step, relative to the largest value of each block."""
+    assert_no_approx_partials(p.model)
+    for comp in p.check_partials(out_stream=None, method="cs").values():
+        for key, d in comp.items():
+            f, a = d["J_fd"], d["J_fwd"]
+            assert np.abs(f - a).max() <= tol * max(np.abs(f).max(), np.abs(a).max(), 1e-300), key
 
 
 def asymmetric_tower(n=8):
@@ -47,14 +43,14 @@ def test_partials_static():
     m = kitchen_sink(False, False).build()
     p = problem(m, inputs=["section", "roll", "case0.node_force", "point_mass"],
                 outputs=["mass", "cg", "case0.disp", "case0.reactions", "case0.section_forces"])
-    check(p, m, 1e-4)
+    check(p)
 
 
 def test_partials_modes_and_polynomials():
     m = asymmetric_tower()
     p = problem(m, inputs=["section", "point_mass"], outputs=["freq", "shapes"], n_modes=8, elastodyn="tower")
     assert p["TwFAM1Sh"].shape == (5,)
-    check(p, m, 1e-3)
+    check(p)
 
 
 def test_outputs_follow_modes_through_a_crossing():

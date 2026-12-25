@@ -456,7 +456,7 @@ class Model:
                 val |= {s + "omega": c.omega, s + "origin": c.origin}
         self._range = {n: self._m.range(n) for n in self._m.names()}
         self._shape = {n: np.shape(val[n]) for n in self._range}
-        self._p = np.zeros(self._m.n_params())
+        self._p, self._pi = np.zeros(self._m.n_params()), None  # values and imaginary parts
         for n, (at, size) in self._range.items():
             self._p[at:at + size] = np.ravel(val[n])
         self.dir1, self.axis = np.array([1.0, 0, 0]), np.array([0, 0, 1.0])
@@ -470,17 +470,32 @@ class Model:
 
     def get(self, name):
         at, size = self._range[name]
-        return self._p[at:at + size].reshape(self._shape[name]).copy()
+        return self._values[at:at + size].reshape(self._shape[name]).copy()
+
+    @property
+    def _values(self):
+        return self._p if self._pi is None else self._p + 1j * self._pi
+
+    def _complex_input(self):
+        """Inputs as complex numbers if one of them has an imaginary part, else None."""
+        return None if self._pi is None else self._p + 1j * self._pi
 
     def set(self, name, value):
+        """Change an input.  Tiny imaginary parts give derivatives with the complex step method: results of static(),
+        modes() and buckling(), mass and cg are then complex, and jacobian() uses the real parts."""
         at, size = self._range[name]
-        old = self._p[at:at + size].copy()
-        self._p[at:at + size] = np.broadcast_to(np.asarray(value, float), self._shape[name]).ravel()
+        value = np.broadcast_to(np.asarray(value), self._shape[name]).ravel()
+        old, old_imaginary = self._p[at:at + size].copy(), None if self._pi is None else self._pi.copy()
+        self._p[at:at + size] = value.real
+        if np.iscomplexobj(value) and np.any(value.imag) or self._pi is not None:
+            self._pi = np.zeros_like(self._p) if self._pi is None else self._pi
+            self._pi[at:at + size] = value.imag
+            self._pi = self._pi if np.any(self._pi) else None
         if "end_radius" in self._shape and name in ("xyz", "end_offset", "end_radius"):
             try:
-                _beam_ends(self.get("xyz"), self.conn, self.get("end_offset"), self.get("end_radius"))
+                _beam_ends(*(np.real(self.get(k)) if k else self.conn for k in ("xyz", None, "end_offset", "end_radius")))
             except ValueError:
-                self._p[at:at + size] = old
+                self._p[at:at + size], self._pi = old, old_imaginary
                 raise
         self._sync()
         return self
@@ -502,33 +517,50 @@ class Model:
         if check and not s.converged:
             raise RuntimeError(f"load case {case} did not converge (relative residual {s.residual:.1e}); "
                                "the structure may be buckled or insufficiently supported")
-        nS = len(self.stations)
+        nS, flags = len(self.stations), (s.converged, s.stable, s.iterations)
+        p = self._complex_input()
+        if p is not None and s.converged:
+            s = self._m.complex_static(case, p)
         return StaticResult(s.u.reshape(-1, 6), s.reactions.reshape(-1, 6), np.array(s.end_forces),
                             s.section_forces.reshape(self.n_elem, nS, 6), s.section_disp.reshape(self.n_elem, nS, 6),
-                            s.converged, s.stable, s.iterations)
+                            *flags)
 
     def modes(self, n_modes=10, case=0, group_rtol=1e-6) -> Modes:
         self.static(case)
         st = self._m.solve_modes(case, n_modes, group_rtol)
         self._modal = (case, st)
-        return Modes(self, case, st, self._m.modal_info())
+        q = Modes(self, case, st, self._m.modal_info())
+        p = self._complex_input()
+        if p is not None:
+            c = self._m.complex_modes(p, False)
+            big, lam = np.abs(q.eigenvalues).max(), np.array(c.lam)
+            with np.errstate(divide="ignore"):  # as in jacobian(): no derivative of zero frequencies
+                slope = np.where(np.abs(q.eigenvalues) < 1e-8 * big, 0.0, 1 / (8 * np.pi**2 * np.abs(q.freq)))
+            q.eigenvalues, q.freq = lam, q.freq + 1j * slope * lam.imag
+            q.shapes = np.array(c.phi).T.reshape(q.shapes.shape)
+        return q
 
     def buckling(self, n_modes=1, case=0):
         """Load multipliers of a non-geometric load case at which it buckles."""
         self.static(case)
         st = self._m.solve_buckling(case, n_modes)
         self._buck = (case, st)
-        k = st.n_requested
-        return np.array(st.lam[:k]), np.array(st.phi[:, :k]).T.reshape(k, -1, 6)
+        k, p = st.n_requested, self._complex_input()
+        c = st if p is None else self._m.complex_modes(p, True)
+        return np.array(c.lam[:k]), np.array(c.phi[:, :k]).T.reshape(k, -1, 6)
 
     @property
     def mass(self):
-        return float(self._m.mass_properties()[0])
+        return self._mass_properties()[0].item()
+
+    def _mass_properties(self):
+        p = self._complex_input()
+        return np.array(self._m.mass_properties() if p is None else self._m.complex_mass(p))
 
     @property
     def cg(self):
-        v = self._m.mass_properties()
-        return np.array(v[1:] / v[0])
+        v = self._mass_properties()
+        return v[1:] / v[0]
 
     # -- derivatives ---------------------------------------------------------
     def jacobian(self, of, wrt=None):

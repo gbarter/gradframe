@@ -186,6 +186,9 @@ BModes in three ways:
   handled with left and right vectors.
 - Element derivatives use forward automatic differentiation. Displacement and mode
   derivatives solve the differentiated equations with the assembled matrices.
+- `Model.set` also takes complex numbers with tiny imaginary parts, for the complex step
+  method. In OpenMDAO use `check_partials(method="cs")` after
+  `setup(force_alloc_complex=True)`.
 - Section rotary inertia in bending is included. BModes and pyBModes leave it out,
   which changes higher tower modes by roughly 0.05-0.3 %.
 
@@ -218,7 +221,8 @@ A shape in a repeated pair has no unique derivative for inputs that mix the pair
 `tests/` checks closed-form results, published rotating-beam frequencies, all
 decks bundled with pyBModes, pyFrame3DD on its example B and a tower, GXBeam on eleven
 frames, towers, blades and floating spars, GXBeam's 2D section analysis on five stiffened
-boxes, and every Jacobian against finite differences.
+boxes, and Jacobians against the complex step method, which is exact to rounding, and
+against finite differences.
 GXBeam results are stored, so Julia is only needed to regenerate them:
 
 ```sh

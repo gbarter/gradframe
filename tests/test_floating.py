@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 from gxbeam_cases import no_gravity_spar, spar
-from helpers import finite_difference
+from helpers import complex_step, finite_difference
 
 RIGID = {"surge", "sway", "heave", "roll", "pitch", "yaw"}
 
@@ -59,10 +59,11 @@ def test_jacobians():
     J = m.jacobian(["case0.disp", "freq"], names)
     big = {"case0.disp": np.tile(np.repeat(np.abs(m.static().disp).reshape(-1, 2, 3).max((0, 2)), 3), n + 1), "freq": q.freq}
     for w in names:
-        fd, sc = finite_difference(m, w, lambda m: {"case0.disp": m.static().disp, "freq": m.modes(8).freq}, rel=1e-4)
-        for o, F in fd.items():
-            err = np.abs(J[o, w] - F) * sc / big[o][:, None]
-            assert err.max() < 2e-5 * max(1.0, (np.abs(F) * sc / big[o][:, None]).max()), (o, w, err.max())
+        outputs = lambda m: {"case0.disp": m.static().disp, "freq": m.modes(8).freq}
+        for (ref, sc), tol in ((complex_step(m, w, outputs), 1e-10), (finite_difference(m, w, outputs, rel=1e-4), 2e-5)):
+            for o, F in ref.items():
+                err = np.abs(J[o, w] - F) * sc / big[o][:, None]
+                assert err.max() < tol * max(1.0, (np.abs(F) * sc / big[o][:, None]).max()), (o, w, err.max())
 
 
 def test_clamped_basis_for_elastodyn():
