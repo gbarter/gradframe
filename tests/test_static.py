@@ -119,6 +119,37 @@ def test_elastic_supports():
     np.testing.assert_allclose(f.build().static().disp[0, 1], 2 * W * b / k, rtol=2e-3)
 
 
+def test_foundation_that_varies_within_elements():
+    """A rigid beam on springs that grow along it, and a flexible one against a fine mesh of constant springs."""
+    q = dict(P, E=P["E"] * 1e6)
+    f = Frame.line([[0, 0, 0], [L, 0, 0]], shear=False).set_sections(**q).fix(0, ["x", "rx"])
+    k1, k2, W = 1e4, 5e4, 1e3
+    f.foundation = np.array([[[0, k1, k1, 0, 0, 0], [0, k2, k2, 0, 0, 0.0]]])
+    f.add_case().add_node_force(0, [0, W, 0])
+    d = k2 - k1  # v = a + b s: equilibrium of forces and moments about the start
+    a, b = np.linalg.solve(L * np.array([[k1 + d / 2, k1 / 2 + d / 3], [k1 / 2 + d / 3, k1 / 3 + d / 4]]), [W, 0])
+    np.testing.assert_allclose(f.build().static().disp[:, 1], [a, a + b], rtol=1e-5)
+
+    tip = []
+    for n, linear in ((4, True), (8, True), (800, False)):
+        s = np.linspace(0, 1, n + 1)
+        f = Frame.line(np.c_[40 * s, np.zeros((n + 1, 2))], shear=False).set_sections(**P).fix(0, ["x", "rx"])
+        k = np.array([0, 4e5, 4e5, 0, 0, 0])
+        f.foundation = np.stack((np.outer(s[:-1], k), np.outer(s[1:], k)), 1) if linear else np.outer((s[:-1] + s[1:]) / 2, k)
+        f.add_case().add_node_force(0, [0, W, 0])
+        tip.append(f.build().static().disp[0, 1])
+    error = np.abs(np.array(tip[:2]) / tip[2] - 1)
+    assert error[0] < 0.02 and error[1] < error[0] / 8  # fourth order in the element length
+
+
+def test_equal_values_at_both_ends_are_a_constant_foundation():
+    f, g = kitchen_sink(True, True), kitchen_sink(True, True)
+    g.foundation = np.stack((g.foundation, g.foundation), axis=1)
+    a, b = f.build(stations=(0.0, 0.4, 1.0)), g.build(stations=(0.0, 0.4, 1.0))
+    np.testing.assert_allclose(b.static().disp, a.static().disp, rtol=1e-12)
+    np.testing.assert_allclose(b.modes(6).freq, a.modes(6).freq, rtol=1e-12)
+
+
 @pytest.mark.parametrize("general", [False, True])
 def test_nodal_equilibrium(general):
     """Element end forces, reactions, nodal loads and node masses balance at every node."""

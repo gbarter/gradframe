@@ -21,7 +21,7 @@ def section_mass(m, y, z, iy, iz):
     return np.block([[m * np.eye(3), -m * C], [m * C, I]])
 
 
-def kitchen_sink(general, geometric, rotating=True, seed=1, symmetric_support=False, options=None):
+def kitchen_sink(general, geometric, rotating=True, seed=1, symmetric_support=False, options=None, linear_foundation=False):
     """Small 3D frame using every feature at once."""
     rng = np.random.default_rng(seed)
     xyz = np.array([[0, 0, 0], [0.3, 0.2, 9.0], [6.0, 1.0, 11.0], [12.0, -1.0, 10.0], [5.0, 7.0, 6.0]], float)
@@ -52,6 +52,8 @@ def kitchen_sink(general, geometric, rotating=True, seed=1, symmetric_support=Fa
         k = 0.5 * (k + k.T)
     f.add_node_matrix(2, K=k, M=0.5 * (m + m.T), offset=(0.2, 0.1, -0.4))
     f.foundation = np.tile([1e5, 2e5, 5e4, 1e4, 2e4, 3e4], (4, 1)) * np.array([[1.0], [0.0], [0.5], [0.0]])
+    if linear_foundation:
+        f.foundation = np.stack((f.foundation, f.foundation[::-1] * 1.7), axis=1)
     f.added_mass = np.tile([5.0, 60.0, 80.0], (4, 1))
     lc = f.add_case(gravity=(0.5, -0.3, -9.81), omega=(0.4, 0.2, 1.5) if rotating else None,
                     origin=(0.2, 0.1, 0.3), geometric=geometric)

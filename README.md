@@ -207,6 +207,7 @@ A shape in a repeated pair has no unique derivative for inputs that mix the pair
 | Linear buckling | no | no | yes |
 | Rotating blades, offsets, twist | no | yes | yes |
 | Platform matrices, soil springs, tension wires | springs only | yes | yes |
+| Springs along elements that vary linearly within them | no | no | yes |
 | Floating platform with weight and buoyancy in equilibrium | no | rigid-body terms only | yes |
 | Mode naming, ElastoDyn polynomials | no | yes | yes |
 | Jacobians | no | no | yes |

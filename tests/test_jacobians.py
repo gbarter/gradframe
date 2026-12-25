@@ -40,6 +40,15 @@ def test_static_jacobian(general, geometric, options):
         check_jacobian(m, static_outputs, lambda m, n: m.jacobian(STATIC, n), tol=1e-7, rel=1e-4, groups=GROUPS)
 
 
+@pytest.mark.parametrize("geometric", [False, True])
+def test_jacobian_with_foundation_that_varies_within_elements(geometric):
+    m = kitchen_sink(True, geometric, linear_foundation=True).build(stations=(0.0, 0.3, 1.0))
+    assert m.inputs["foundation"] == (4, 2, 6)
+    check_jacobian(m, static_outputs, lambda m, n: m.jacobian(STATIC, n), groups=GROUPS)
+    m = kitchen_sink(True, geometric, linear_foundation=True).build()
+    check_jacobian(m, lambda m: {"freq": m.modes(6).freq}, lambda m, n: (m.modes(6), m.jacobian(["freq"], n))[1], groups=GROUPS)
+
+
 @pytest.mark.parametrize("general", [False, True])
 @pytest.mark.parametrize("geometric", [False, True])
 @pytest.mark.parametrize("symmetric", [False, True])
