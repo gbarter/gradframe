@@ -286,14 +286,20 @@ const StaticState& Model::solve_static(int lc, double tol, int max_iter) {
   const Vec f0 = on_free(r0);
   const double ref = f0.norm();
   auto newton = [&](double removed, double goal) {
-    bool small_step = false;  // the last step was negligible: only round-off remains
+    // Only round-off is left when the last step was negligible, or when two steps in a
+    // row did not reduce a small residual (very stiff elements; one step can increase it).
+    bool small_step = false;
+    double best = 0;
+    int stalled = 0;
     for (int it = 0; it <= max_iter; ++it) {
       residual(lc, s.u, r, &K);
       const Vec rf = on_free(r) - removed * f0;
       const double norm = rf.norm();
       s.residual = ref > 0 ? norm / ref : 0;
       if (!std::isfinite(norm) || s.residual > 1e8) return false;
-      if (ref == 0 || (it > 0 && (s.residual < goal || (small_step && s.residual < 1e-6)))) return true;
+      stalled = it > 0 && s.residual > 0.5 * best ? stalled + 1 : 0;
+      if (ref == 0 || (it > 0 && (s.residual < goal || ((small_step || stalled > 1) && s.residual < 1e-6)))) return true;
+      best = it ? std::min(best, s.residual) : s.residual;
       if (it == max_iter) return false;
       const SpMat Kf = reduce(K);
       Lu lu; lu.compute(Kf);
@@ -662,6 +668,8 @@ void Model::align_groups(EigenState& st, const SpMat& M) const {
 
 const EigenState& Model::solve_modes(int lc, int n_modes, double group_rtol) {
   solve_static(lc);
+  if (modes_.solved && modes_.load_case == lc && modes_wanted_ == n_modes && modes_rtol_ == group_rtol) return modes_;
+  modes_wanted_ = n_modes; modes_rtol_ = group_rtol;
   modes_ = EigenState(); modes_.load_case = lc;
   const SpMat K = stiffness(lc), M = mass_matrix(lc);
   eigen(reduce(K), reduce(M), true, n_modes, group_rtol, modes_);
@@ -712,8 +720,10 @@ ModalInfo Model::modal_info() const {
     R.block<3, 3>(6 * i, 0) = axes_.transpose();
     R.block<3, 3>(6 * i + 3, 3) = axes_.transpose();
     R.block<3, 3>(6 * i, 3) = -skew(Mat<double, 3, 1>(x)) * axes_.transpose();
-    if (d_.cases[lc].geometric)  // rotation-vector rates for a spin about the node axes
-      R.block<3, 3>(6 * i + 3, 3) -= 0.5 * skew(Mat<double, 3, 1>(static_[lc].u.segment<3>(6 * i + 3))) * axes_.transpose();
+    if (d_.cases[lc].geometric) {  // rotation-vector rates for a spin about the node axes
+      const Mat<double, 3, 3> S = skew(Mat<double, 3, 1>(static_[lc].u.segment<3>(6 * i + 3)));
+      R.block<3, 3>(6 * i + 3, 3) += (S * S / 12 - 0.5 * S) * axes_.transpose();
+    }
   }
   const Matd MR = M * R, Mr = R.transpose() * MR;
   Eigen::LDLT<Matd> mr(Mr);
@@ -1062,13 +1072,16 @@ ComplexStatic Model::complex_static(int lc, const VecC& p) const {
       for (size_t i = 0; i < dof.size(); ++i) { r(dof[i]) += o.r(int(i)).z; if (kind == -2) own(dof[i]) += o.r(int(i)).z; }
     });
   };
-  for (int it = 0; it < 3 && nf; ++it) {
-    evaluate();
+  evaluate();
+  double first = 0;
+  for (int it = 0; it < 3 && nf; ++it) {  // linear equations, repeated only if rounding errors are left
     Vec b(nf); for (int i = 0; i < nf; ++i) b(i) = -r(free_[i]).imag();
+    if (it == 0) first = b.norm();
+    else if (b.norm() <= 1e-11 * first) break;
     const Vec x = lu.solve(b);
     for (int i = 0; i < nf; ++i) s.u(free_[i]) += I * x(i);
+    evaluate();
   }
-  evaluate();
   s.reactions = -own;
   for (int i = 0; i < n; ++i) if (d_.fixed[i]) s.reactions(i) += r(i);
   s.end_forces.resize(nE, 12); s.section_forces.resize(nE * ns, 6); s.section_disp.resize(nE * ns, 6);

@@ -177,9 +177,11 @@ BModes in three ways:
 - `geometric=True` solves for equilibrium in the deflected position. It uses the
   second-order strain energy of the internal forces and moments, which covers P-delta,
   shortening due to bending and lateral-torsional buckling. Modes use the exact
-  derivative of the same equations. Beam rotations should stay moderate (roughly below
-  0.1 rad relative to the undeflected axis). Offset masses and buoyancy follow finite
-  rotations.
+  derivative of the same equations. The strains are measured in axes that turn with each
+  element, so deflections and rotations can be large as long as each element bends only
+  moderately. Results agree with GXBeam and with exact solutions for beams bent by 80% of
+  their length. Offset masses and buoyancy follow finite rotations. Rotations are given as
+  rotation vectors.
 - Rotating cases include centrifugal stiffening and spin softening. Gyroscopic
   (Coriolis) terms are not included, as in BModes.
 - Modes are found with a block Krylov solver. Non-symmetric support matrices are

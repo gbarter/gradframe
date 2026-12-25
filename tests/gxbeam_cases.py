@@ -179,6 +179,13 @@ def blade(omega, n=40, twist=0.0, offset=0.0, coupling=0.0, sweep=0.0, flap_scal
     return f
 
 
+def bent_blade(n=40):
+    """Parked, twisted blade bent by about a third of its length."""
+    f = blade(0.0, n, twist=0.25, coupling=0.1)
+    f.cases[0].add_node_force(n, [-1.5e4, 1.2e5, -2e4])
+    return f
+
+
 # OC3 Hywind-like spar: hydrostatics and moorings about the waterline
 SPAR = dict(mass=7.46633e6, cg=(0, 0, -89.9155), inertia=(4.22923e9, 4.22923e9, 1.6423e8))
 SPAR_K = np.diag([4.118e4, 4.118e4, 3.4488e5, -4.999e9 + 3.111e8, -4.999e9 + 3.111e8, 1.0990e8])
@@ -207,6 +214,7 @@ CASES = {  # name: (model for a mesh size, eigenvalues to request)
     "tower": (lambda n: tower(n, load=8e5), 16),
     "blade parked": (lambda n: blade(0.0, n), 16),
     "blade rotating": (lambda n: blade(1.3, n, twist=0.25), 16),
+    "blade bent": (bent_blade, 16),
     "blade offset": (lambda n: blade(1.3, n, offset=0.3), 16),
     "blade bend-twist": (lambda n: blade(1.3, n, coupling=0.2), 16),
     "blade swept": (lambda n: blade(1.3, n, sweep=0.35), 16),

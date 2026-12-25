@@ -14,6 +14,7 @@ using namespace nb::literals;
 using namespace gf;
 
 NB_MODULE(_core, m) {
+  nb::set_leak_warnings(false);  // models may still be cached when Python exits
   nb::class_<LoadCaseDef>(m, "LoadCaseDef")
       .def(nb::init<>())
       .def_rw("geometric", &LoadCaseDef::geometric)

@@ -180,8 +180,8 @@ def test_global_equilibrium():
 
 
 def test_beam_column_amplification():
-    """Midspan deflection of an axially loaded beam: exact secant formula, with the bending
-    stiffness raised by the axial shortening of the beam, EI / (1 - P/EA)^2."""
+    """Midspan deflection of an axially loaded beam: secant formula of a beam whose length
+    changes by the factor s = 1 - P/EA,  EI w'''' + s P w'' = s^2 q."""
     n, w = 16, 200.0
     Pcr = np.pi**2 * EIy / L**2
     for ratio in (0.5, -0.8):
@@ -191,8 +191,33 @@ def test_beam_column_amplification():
         for e in range(n):
             c.add_dist_load(e, [0, 0, w])
         got = f.build().static().disp[n // 2, 2]
-        EI = EIy / (1 - ratio * Pcr / (E * P["A"])) ** 2
-        k = np.sqrt(complex(ratio * Pcr / EI))
+        s = 1 - ratio * Pcr / (E * P["A"])
+        k = np.sqrt(complex(s * ratio * Pcr / EIy))
         h = k * L / 2
-        exact = (w / (EI * k**4) * (1 / np.cos(h) - 1 - h**2 / 2)).real
+        exact = (s**2 * w / (EIy * k**4) * (1 / np.cos(h) - 1 - h**2 / 2)).real
         np.testing.assert_allclose(got, exact, rtol=1e-5)
+
+
+@pytest.mark.parametrize("load, u, v, slope", [(1, 0.05643, 0.30172, 0.46135), (5, 0.38763, 0.71379, 1.21537),
+                                               (10, 0.55500, 0.81061, 1.43029)])
+def test_elastica(load, u, v, slope):
+    """Cantilever with a tip force, bent by up to 80% of its length (Mattiasson, 1981)."""
+    n = 16
+    x = np.linspace(0, 1, n + 1)
+    f = Frame.line(np.c_[x, 0 * x, 0 * x], shear=False).fix(0)
+    f.set_sections(A=1e6, Asy=1.0, Asz=1.0, J=1.0, Iy=1.0, Iz=1.0, E=1.0, G=1.0, rho=1.0)
+    f.add_case(geometric=True).add_node_force(n, [0, load, 0])
+    np.testing.assert_allclose(f.build().static().disp[-1, [0, 1, 5]], [-u, v, slope], rtol=1e-4)
+
+
+def test_beam_rolled_up_by_an_end_moment():
+    """A pure moment bends the beam to a circular arc, here in a slanted plane."""
+    n, a, T = 16, 3.0, np.linalg.qr(np.array([[1.0, 2, 0.5], [0.3, 1, -1], [0.2, 0.4, 2]]))[0].T
+    x = np.linspace(0, 1, n + 1)
+    f = Frame(x[:, None] * T[0], np.c_[:n, 1:n + 1], shear=False).fix(0)
+    f.set_sections(A=1e6, Asy=1.0, Asz=1.0, J=1.0, Iy=1.0, Iz=1.0, E=1.0, G=1.0, rho=1.0)
+    axis = np.cross(T[0], T[1])
+    f.add_case(geometric=True).add_node_force(n, [0, 0, 0], a * axis)
+    d = f.build().static().disp[-1]
+    exact = (np.sin(a) / a - 1) * T[0] + (1 - np.cos(a)) / a * T[1]
+    np.testing.assert_allclose(d, np.r_[exact, a * axis], atol=2e-5)

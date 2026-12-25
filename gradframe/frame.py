@@ -432,6 +432,7 @@ class Model:
         d.cases = cases
         self._m = _core.Model(d)
         self.n_nodes, self.n_elem, self.n_cases = len(f.xyz), len(f.conn), len(f.cases)
+        self._geometric = [c.geometric for c in f.cases]
         self.stations = np.asarray(d.stations)
         self.fixed, self.conn, self.general = f.fixed.copy(), f.conn.copy(), f.general
         nN, nE = self.n_nodes, self.n_elem
@@ -459,7 +460,7 @@ class Model:
         self._p, self._pi = np.zeros(self._m.n_params()), None  # values and imaginary parts
         for n, (at, size) in self._range.items():
             self._p[at:at + size] = np.ravel(val[n])
-        self.dir1, self.axis = np.array([1.0, 0, 0]), np.array([0, 0, 1.0])
+        self.dir1, self.axis, self._synced = np.array([1.0, 0, 0]), np.array([0, 0, 1.0]), None
         self._sync()
 
     # -- inputs --------------------------------------------------------------
@@ -501,8 +502,11 @@ class Model:
         return self
 
     def _sync(self):
-        self._m.set_params(self._p)
-        self._m.set_axes(self.dir1, self.axis)
+        now = np.concatenate((self._p, self.dir1, self.axis))
+        if self._synced is None or not np.array_equal(now, self._synced):  # solutions stay valid if only imaginary parts change
+            self._synced = now
+            self._m.set_params(self._p)
+            self._m.set_axes(self.dir1, self.axis)
         self._modal = self._buck = None
 
     def set_mode_axes(self, dir1=(1, 0, 0), axis=(0, 0, 1)):
@@ -526,7 +530,7 @@ class Model:
                             *flags)
 
     def modes(self, n_modes=10, case=0, group_rtol=1e-6) -> Modes:
-        self.static(case)
+        self.static(case, check=self._geometric[case])  # otherwise the loads have no effect on the modes
         st = self._m.solve_modes(case, n_modes, group_rtol)
         self._modal = (case, st)
         q = Modes(self, case, st, self._m.modal_info())

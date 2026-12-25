@@ -212,12 +212,242 @@ template <class T> void unpack_sym(const T* p, Mat<T, 6, 6>& m) {
   for (int i = 0, k = 0; i < 6; ++i) for (int j = i; j < 6; ++j, ++k) m(i, j) = m(j, i) = p[k];
 }
 
+// Coefficients of the rotation matrix R = I + a [t] + b [t]^2 and of the spatial angular
+// velocity w = (I + b [t] + c [t]^2) dt/dt, with first and second derivatives in s = |t|^2.
+// The series is smooth at zero, unlike the trigonometric forms.
+template <class T> struct RotationSeries { T a, b, c, a1, b1, a2, b2; };
+template <class T> RotationSeries<T> rotation_series(const T& s) {
+  RotationSeries<T> r{T(0.0), T(0.0), T(0.0), T(0.0), T(0.0), T(0.0), T(0.0)};
+  double f = 1;  // (-1)^k / (2k + 1)!
+  T p0(1.0), p1(0.0), p2(0.0);  // s^k and its derivatives
+  for (int k = 0; k < 14; ++k) {
+    const double fb = f / (2 * k + 2), fc = fb / (2 * k + 3);
+    r.a += f * p0; r.b += fb * p0; r.c += fc * p0;
+    r.a1 += f * p1; r.b1 += fb * p1; r.a2 += f * p2; r.b2 += fb * p2;
+    p2 = p2 * s + 2.0 * p1; p1 = p1 * s + p0; p0 = p0 * s;
+    f = -fc;
+  }
+  return r;
+}
+
+// Gradient and Hessian in the rotation vector t of  V = -F . R(t) c .
+template <class T>
+void offset_potential(const Mat<T, 3, 1>& c, const Mat<T, 3, 1>& F, const Mat<T, 3, 1>& t,
+                      Mat<T, 3, 1>& g, Mat<T, 3, 3>& H) {
+  using M3 = Mat<T, 3, 3>;
+  auto dot = [](const Mat<T, 3, 1>& x, const Mat<T, 3, 1>& y) -> T { return x(0) * y(0) + x(1) * y(1) + x(2) * y(2); };
+  const T s = dot(t, t), Fc = dot(F, c), Ft = dot(F, t), ct = dot(c, t);
+  const RotationSeries<T> r = rotation_series(s);
+  const Mat<T, 3, 1> g1 = cross<T>(c, F), g2 = F * ct + c * Ft - t * (2.0 * Fc);
+  const T f1 = dot(t, g1), f2 = Ft * ct - s * Fc;
+  const T q1 = r.a1 * f1 + r.b1 * f2, q2 = r.a2 * f1 + r.b2 * f2;
+  g = -(g1 * r.a + g2 * r.b + t * (2.0 * q1));
+  const M3 X = t * (g1 * (2.0 * r.a1) + g2 * (2.0 * r.b1)).transpose(), Y = F * c.transpose();
+  H = -(X + X.transpose() + (Y + Y.transpose()) * r.b + (t * t.transpose()) * (4.0 * q2));
+  for (int i = 0; i < 3; ++i) H(i, i) -= 2.0 * q1 - 2.0 * Fc * r.b;
+}
+
+// Value, gradient and Hessian in six variables.
+template <class T> struct Jet {
+  T v, g[6], h[21];
+  static int at(int i, int j) { return i * (11 - i) / 2 + j; }  // i <= j
+  Jet() : v(0.0) { for (T& x : g) x = T(0.0); for (T& x : h) x = T(0.0); }
+  friend Jet operator+(Jet a, const Jet& b) {
+    a.v += b.v; for (int i = 0; i < 6; ++i) a.g[i] += b.g[i]; for (int i = 0; i < 21; ++i) a.h[i] += b.h[i];
+    return a;
+  }
+  friend Jet operator-(Jet a, const Jet& b) {
+    a.v -= b.v; for (int i = 0; i < 6; ++i) a.g[i] -= b.g[i]; for (int i = 0; i < 21; ++i) a.h[i] -= b.h[i];
+    return a;
+  }
+  friend Jet operator*(const Jet& a, const Jet& b) {
+    Jet r; r.v = a.v * b.v;
+    for (int i = 0; i < 6; ++i) r.g[i] = a.g[i] * b.v + a.v * b.g[i];
+    for (int i = 0, k = 0; i < 6; ++i) for (int j = i; j < 6; ++j, ++k)
+      r.h[k] = a.h[k] * b.v + a.v * b.h[k] + a.g[i] * b.g[j] + a.g[j] * b.g[i];
+    return r;
+  }
+  // f(this) from f, f' and f''
+  Jet chain(const T& f, const T& f1, const T& f2) const {
+    Jet r; r.v = f;
+    for (int i = 0; i < 6; ++i) r.g[i] = f1 * g[i];
+    for (int i = 0, k = 0; i < 6; ++i) for (int j = i; j < 6; ++j, ++k) r.h[k] = f1 * h[k] + f2 * g[i] * g[j];
+    return r;
+  }
+};
+
+// Unit quaternion (scalar last) of a rotation vector.
+template <class T> void quaternion(const Jet<T> t[3], Jet<T> q[4]) {
+  const Jet<T> s = t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
+  T c[3] = {T(0.0), T(0.0), T(0.0)}, f[3] = {T(0.0), T(0.0), T(0.0)}, p0(1.0), p1(0.0), p2(0.0);
+  double a = 1;  // (-1/4)^k / (2k)!
+  for (int k = 0; k < 14; ++k) {
+    const double b = 0.5 * a / (2 * k + 1);
+    c[0] += a * p0; c[1] += a * p1; c[2] += a * p2;
+    f[0] += b * p0; f[1] += b * p1; f[2] += b * p2;
+    p2 = p2 * s.v + 2.0 * p1; p1 = p1 * s.v + p0; p0 = p0 * s.v;
+    a *= -0.25 / ((2 * k + 1) * (2 * k + 2));
+  }
+  const Jet<T> v = s.chain(f[0], f[1], f[2]);
+  for (int i = 0; i < 3; ++i) q[i] = t[i] * v;
+  q[3] = s.chain(c[0], c[1], c[2]);
+}
+
+// Rotation vector of the turn from quaternion a to quaternion b, seen in the axes of a.
+template <class T> void relative_rotation(const Jet<T> a[4], const Jet<T> b[4], Jet<T> t[3]) {
+  for (int i = 0; i < 3; ++i) {
+    const int j = (i + 1) % 3, k = (i + 2) % 3;
+    t[i] = a[3] * b[i] - b[3] * a[i] - a[j] * b[k] + a[k] * b[j];
+  }
+  const Jet<T> s = t[0] * t[0] + t[1] * t[1] + t[2] * t[2];
+  T f[3] = {T(0.0), T(0.0), T(0.0)}, p0(1.0), p1(0.0), p2(0.0);
+  double c = 2;  // series of 2 asin(x) / x in x^2
+  for (int k = 0; k < 24; ++k) {
+    const double b = c / (2 * k + 1);
+    f[0] += b * p0; f[1] += b * p1; f[2] += b * p2;
+    p2 = p2 * s.v + 2.0 * p1; p1 = p1 * s.v + p0; p0 = p0 * s.v;
+    c *= (2 * k + 1.0) / (2 * k + 2.0);
+  }
+  const Jet<T> v = s.chain(f[0], f[1], f[2]);
+  for (int i = 0; i < 3; ++i) t[i] = t[i] * v;
+}
+
+// Axes that turn with the element, by the mean A of the rotation vectors of its ends.  The
+// end displacements seen in these axes stay small however far the element turns.
+template <class T> struct Corotation {
+  using V3 = Mat<T, 3, 1>;
+  using M3 = Mat<T, 3, 3>;
+  M3 E, A, W, W1, W2;   // undeformed axes (rows), mean rotation, spins from rotation-vector rates
+  M3 A1;                // A - 1, without loss of digits
+  V3 tm, chord;
+  Mat<T, 12, 1> d;      // end displacements in the turned element axes
+  Mat<T, 12, 12> J;     // derivative of d in the global end displacements
+  Jet<T> th[2][3];
+
+  static void spin(const V3& t, M3* R1, M3& W) {
+    const RotationSeries<T> r = rotation_series(T(t(0) * t(0) + t(1) * t(1) + t(2) * t(2)));
+    const M3 S = skew(t), S2 = S * S;
+    if (R1) *R1 = S * r.a + S2 * r.b;
+    W = M3::Identity() + S * r.b + S2 * r.c;
+  }
+  void init(const M3& axes, const V3& dx, const T* u) {
+    E = axes;
+    const V3 t1(u[3], u[4], u[5]), t2(u[9], u[10], u[11]);
+    tm = 0.5 * (t1 + t2);
+    const V3 du(u[6] - u[0], u[7] - u[1], u[8] - u[2]);
+    chord = dx + du;
+    spin(tm, &A1, W); A = M3::Identity() + A1; spin(t1, nullptr, W1); spin(t2, nullptr, W2);
+    Jet<T> t[3][3], q[3][4];
+    for (int i = 0; i < 3; ++i) {
+      t[0][i].v = tm(i); t[0][i].g[i] = t[0][i].g[3 + i] = T(0.5);
+      t[1][i].v = t1(i); t[1][i].g[i] = T(1.0);
+      t[2][i].v = t2(i); t[2][i].g[3 + i] = T(1.0);
+    }
+    for (int k = 0; k < 3; ++k) quaternion(t[k], q[k]);
+    J.setZero();
+    const V3 c = A.transpose() * chord, p = 0.5 * (E * V3(A.transpose() * du + A1.transpose() * dx));
+    const M3 Jc = 0.5 * (E * A.transpose()), Jt = 0.25 * (E * M3(skew(c) * W.transpose()));
+    for (int k = 0; k < 2; ++k) {
+      relative_rotation(q[0], q[1 + k], th[k]);
+      V3 v; Mat<T, 3, 6> D;
+      for (int i = 0; i < 3; ++i) { v(i) = th[k][i].v; for (int j = 0; j < 6; ++j) D(i, j) = th[k][i].g[j]; }
+      const Mat<T, 3, 6> ED = E * D;
+      const T sign(k ? 1.0 : -1.0);
+      d.template segment<3>(6 * k) = p * sign;
+      d.template segment<3>(6 * k + 3) = E * v;
+      for (int h = 0; h < 2; ++h) {
+        J.template block<3, 3>(6 * k, 6 * h) = Jc * (h ? sign : T(-sign));
+        J.template block<3, 3>(6 * k, 6 * h + 3) = Jt * sign;
+        J.template block<3, 3>(6 * k + 3, 6 * h + 3) = ED.template block<3, 3>(0, 3 * h);
+      }
+    }
+  }
+  // Second derivative of d weighted with the forces Q.
+  Mat<T, 12, 12> curvature(const Mat<T, 12, 1>& Q) const {
+    Mat<T, 12, 12> H = Mat<T, 12, 12>::Zero();
+    const V3 F = 0.5 * (E.transpose() * V3(Q.template segment<3>(6) - Q.template segment<3>(0)));
+    V3 g; M3 G;
+    offset_potential<T>(F, chord, tm, g, G);
+    const M3 X = -0.5 * (A * M3(skew(F) * W.transpose()));
+    const V3 m[2] = {V3(E.transpose() * V3(Q.template segment<3>(3))), V3(E.transpose() * V3(Q.template segment<3>(9)))};
+    for (int a = 0; a < 2; ++a) for (int b = 0; b < 2; ++b) {
+      const T sign(a ? 1.0 : -1.0);
+      H.template block<3, 3>(6 * a, 6 * b + 3) += X * sign;
+      H.template block<3, 3>(6 * b + 3, 6 * a) += X.transpose() * sign;
+      for (int i = 0; i < 3; ++i) for (int j = 0; j < 3; ++j) {
+        T h = -0.25 * G(i, j);
+        const int r = 3 * a + i, c = 3 * b + j, at = r <= c ? Jet<T>::at(r, c) : Jet<T>::at(c, r);
+        for (int k = 0; k < 2; ++k) for (int l = 0; l < 3; ++l) h += m[k](l) * th[k][l].h[at];
+        H(6 * a + 3 + i, 6 * b + 3 + j) += h;
+      }
+    }
+    return H;
+  }
+  // Force and moment from their components for the rotation vector to the turned element axes.
+  M3 turn() const { return E * A.transpose(); }
+  V3 moment(int end, const V3& m) const {
+    M3 w = (end ? W2 : W1).transpose();  // solve w x = m
+    const V3 a = w.col(0), b = w.col(1), c = w.col(2), bc = cross<T>(b, c);
+    const T det = a(0) * bc(0) + a(1) * bc(1) + a(2) * bc(2);
+    const V3 ca = cross<T>(c, a), ab = cross<T>(a, b);
+    auto dot = [&](const V3& x) -> T { return (x(0) * m(0) + x(1) * m(1) + x(2) * m(2)) / det; };
+    return V3(dot(bc), dot(ca), dot(ab));
+  }
+};
+
 // Local parameter layout: x1 x2 roll sec ks(6) ma(3) g om org e0(6) dist.. point.. mass.. u(12)
 inline int section_size(SectionKind k) { return k == SectionKind::Isotropic ? kIsoParams : kGeneralParams; }
 inline int elem_param_count(const ElemFlags& f) {
   return 7 + section_size(f.section) + 9 + 9 + 6 + kDistParams * int(f.dist_global.size()) +
          kPointParams * int(f.point_global.size()) + kElemMassParams * f.n_mass + 12;
 }
+
+// Work of the loads inside an element, whose position turns with the element:
+//   u(x) = mean + (A - 1) e1 h + A u'(x),   rotation(x) = tm + t'(x) + tm x t'(x) / 2
+// where the primed quantities belong to the end displacements d in the turned axes.
+template <class T> struct InnerLoads {
+  using V3 = Mat<T, 3, 1>;
+  using M3 = Mat<T, 3, 3>;
+  Mat<T, 12, 3> C[3], D[3];  // shape functions (columns) times each force or moment component
+  V3 F, M, S;                // resultants, and first moment of the forces along the element
+  Mat<T, 12, 1> gd;          // gradient of the work in d
+  V3 gt;                     // and in the mean rotation tm
+  M3 H;                      // second derivatives: in tm, and in d and tm
+  Mat<T, 12, 3> Y;
+
+  InnerLoads() { for (int i = 0; i < 3; ++i) { C[i].setZero(); D[i].setZero(); } F.setZero(); M.setZero(); S.setZero(); }
+  void add(const Mat<T, 6, 12>& N, const Mat<T, 6, 1>& f, const T& h) {
+    for (int j = 0; j < 3; ++j) {
+      C[j] += N.template topRows<3>().transpose() * f(j);
+      D[j] += N.template bottomRows<3>().transpose() * f(3 + j);
+      F(j) += f(j); M(j) += f(3 + j); S(j) += h * f(j);
+    }
+  }
+  void work(const Corotation<T>& co, const Mat<T, 12, 1>& d) {
+    const M3 B = co.E * co.A * co.E.transpose();
+    const V3 t = co.E * co.tm;
+    gd.setZero(); Y.setZero();
+    offset_potential<T>(V3(co.E.row(0).transpose()), V3(co.E.transpose() * S), co.tm, gt, H);
+    gt = -gt; H = -H;
+    for (int j = 0; j < 3; ++j) {
+      const V3 Fj = co.E.row(j).transpose();
+      V3 g; M3 h;
+      offset_potential<T>(V3(co.E.transpose() * V3(C[j].transpose() * d)), Fj, co.tm, g, h);
+      gt -= g; H -= h;
+      gd += D[j].col(j);
+      for (int i = 0; i < 3; ++i) {
+        gd += C[j].col(i) * B(j, i);
+        const V3 turned = co.A * V3(co.E.row(i).transpose());
+        Y += C[j].col(i) * V3(co.W.transpose() * cross<T>(turned, Fj)).transpose();
+      }
+      const int k = (j + 1) % 3, l = (j + 2) % 3;  // (t x t')_j = t_k t'_l - t_l t'_k
+      const V3 q = D[j].transpose() * d;
+      gd += 0.5 * (D[j].col(l) * t(k) - D[j].col(k) * t(l));
+      gt += 0.5 * (co.E.row(k).transpose() * q(l) - co.E.row(l).transpose() * q(k));
+      Y += 0.5 * (D[j].col(l) * co.E.row(k) - D[j].col(k) * co.E.row(l));
+    }
+  }
+};
 
 template <class T> void beam_element(const T* p, const ElemFlags& f, ElemOut<T>& o) {
   using V3 = Mat<T, 3, 1>;
@@ -306,12 +536,17 @@ template <class T> void beam_element(const T* p, const ElemFlags& f, ElemOut<T>&
   };
 
   V12 feq = V12::Zero();
+  InnerLoads<T> inner;
+  auto add_load = [&](const T& x, const Mat<T, 6, 12>& N, const V6& w) {
+    feq += N.transpose() * w;
+    if (f.geometric) inner.add(N, w, x - 0.5 * L);
+  };
   M12 Kx = M12::Zero(), Kl = M12::Zero(), Ml = M12::Zero();  // foundation, load stiffness, mass
   for (int i = 0; i < 4; ++i) {
     const T x = kG4x[i] * L, w = kG4w[i] * L;
     const Mat<T, 6, 12> N = bm.N(x);
     const V3 a = accel(x);
-    feq += N.transpose() * (w * field_force(rm, a, Pl));
+    add_load(x, N, w * field_force(rm, a, Pl));
     if (f.has_ks) Kx += N.transpose() * (w * Kf) * N;
     if (lstiff) Kl += N.transpose() * (w * field_stiffness(rm, a, Pl, f.rotating)) * N;
     if (!f.lumped) Ml += N.transpose() * (w * Mt) * N;
@@ -335,7 +570,7 @@ template <class T> void beam_element(const T* p, const ElemFlags& f, ElemOut<T>&
     e.k = M6::Zero();
     if (f.load_stiffness) e.k = field_stiffness(e.rm, e.a, Pl, f.rotating);
     const Mat<T, 6, 12> N = bm.N(e.x);
-    feq += N.transpose() * field_force(e.rm, e.a, Pl);
+    add_load(e.x, N, field_force(e.rm, e.a, Pl));
     if (f.load_stiffness) Kl += N.transpose() * e.k * N;
     if (f.lumped) {
       Ml.template block<6, 6>(0, 0) += (1.0 - t[0]) * e.M;
@@ -359,7 +594,7 @@ template <class T> void beam_element(const T* p, const ElemFlags& f, ElemOut<T>&
     for (int k = 0; k < 3; ++k) {
       const T x = l.a + (l.b - l.a) * kG3x[k];
       V6 w = V6::Zero(); w.template head<3>() = l.w1 + (l.w2 - l.w1) * kG3x[k];
-      feq += bm.N(x).transpose() * (((l.b - l.a) * kG3w[k]) * w);
+      add_load(x, bm.N(x), ((l.b - l.a) * kG3w[k]) * w);
     }
   }
   struct PL { T x; V6 F; };
@@ -373,8 +608,9 @@ template <class T> void beam_element(const T* p, const ElemFlags& f, ElemOut<T>&
       const V3 a = R * V3(l.F.template head<3>()), b = R * V3(l.F.template tail<3>());
       l.F << a, b;
     }
-    feq += bm.N(l.x).transpose() * l.F;
+    add_load(l.x, bm.N(l.x), l.F);
   }
+  const V12 fload = feq;
   V6 d0 = L * e0;  // free elongation / curvature from initial strain
   d0(1) += 0.5 * L * L * e0(5); d0(2) -= 0.5 * L * L * e0(4);
   feq += bm.KB.transpose() * d0;
@@ -386,7 +622,12 @@ template <class T> void beam_element(const T* p, const ElemFlags& f, ElemOut<T>&
   // The same second-order strains, integrated along the element, add e2 = G d / 2 to its
   // relative end displacement.  With them the equilibrium equations are the gradient of
   // an energy, and modes about a deflected state are correct to first order in the load.
-  const V12 qlin = bm.Ke * d - feq;
+  // With geometric stiffness this is applied in axes that turn with the element, where the
+  // rotations are small, so that the element itself may turn by a large angle.
+  Corotation<T> co;
+  if (f.geometric) co.init(R, x2 - x1, up);
+  const V12 de = f.geometric ? co.d : d;
+  const V12 qlin = bm.Ke * de - feq;
   V12 qin = qlin;
   Mat<T, 6, 12> G2 = Mat<T, 6, 12>::Zero();
   if (f.geometric) {
@@ -395,7 +636,7 @@ template <class T> void beam_element(const T* p, const ElemFlags& f, ElemOut<T>&
       const T x = kG4x[i] * L, w = kG4w[i] * L;
       const Mat<T, 6, 12> D = bm.dN(x), N = bm.N(x);
       const Mat<T, 3, 12> du = D.template topRows<3>(), dp = D.template bottomRows<3>(), ph = N.template bottomRows<3>();
-      const V3 u1 = du * d, p1 = dp * d, p0 = ph * d;
+      const V3 u1 = du * de, p1 = dp * de, p0 = ph * de;
       const M3 H = skew(u1) - 0.5 * (skew(cross<T>(p0, e1)) + skew(p0) * skew(e1));
       Mat<T, 3, 12> dg = H * ph - skew(p0) * du;
       if (f.wagner) dg.row(0) += (r2 * p1(0)) * dp.row(0);
@@ -403,7 +644,7 @@ template <class T> void beam_element(const T* p, const ElemFlags& f, ElemOut<T>&
       dg.row(1) += (L - x) * dk.row(2); dg.row(2) -= (L - x) * dk.row(1);
       G2.template topRows<3>() += w * dg; G2.template bottomRows<3>() += w * dk;
     }
-    const V6 e2 = 0.5 * (G2 * d);
+    const V6 e2 = 0.5 * (G2 * de);
     qin += bm.KB.transpose() * e2;
   }
   const V3 F1 = -qin.template segment<3>(0), F2 = qin.template segment<3>(6);
@@ -433,14 +674,6 @@ template <class T> void beam_element(const T* p, const ElemFlags& f, ElemOut<T>&
     if (f.wagner) { const Mat<T, 1, 12> dt = D.row(3); Kgl += dt.transpose() * ((w * Fx(0) * r2) * dt); }
   }
 
-  o.Q = qin + Kx * d;
-  if (lstiff || (f.n_mass && f.load_stiffness)) Kgl += Kl;  // proportional to the loads, like the axial-force stiffness
-  if (f.geometric) {
-    o.Q += Kgl * d;
-    const M12 X = G2.transpose() * bm.KB;
-    Kgl += X + X.transpose() + G2.transpose() * bm.Kr * G2;
-  }
-
   // back to global axes
   auto to_global = [&](const M12& k) {
     M12 out;
@@ -448,12 +681,45 @@ template <class T> void beam_element(const T* p, const ElemFlags& f, ElemOut<T>&
       out.template block<3, 3>(3 * a, 3 * b) = R.transpose() * k.template block<3, 3>(3 * a, 3 * b) * R;
     return out;
   };
-  for (int b = 0; b < 4; ++b) o.r.template segment<3>(3 * b) = R.transpose() * o.Q.template segment<3>(3 * b);
   o.Kel = to_global(bm.Ke);
   o.K0 = o.Kel;
   if (f.has_ks) o.K0 += to_global(Kx);
-  o.Kg = to_global(Kgl);
-  o.M = to_global(Ml);
+  auto to_axes = [&](const V12& v, const M3& X) { V12 w; for (int b = 0; b < 4; ++b) w.template segment<3>(3 * b) = X * v.template segment<3>(3 * b); return w; };
+  const bool loads = lstiff || (f.n_mass && f.load_stiffness);  // stiffness proportional to the loads
+  if (!f.geometric) {
+    o.Q = qin + Kx * d;
+    if (loads) Kgl += Kl;
+    o.r = to_axes(o.Q, R.transpose());
+    o.Kg = to_global(Kgl);
+    o.M = to_global(Ml);
+  } else {
+    inner.work(co, de);
+    const V12 q = qin + fload + Kgl * de - inner.gd;  // gradient of strain energy less work, in de
+    const M12 X = G2.transpose() * bm.KB;
+    const M12 K = bm.Ke + Kgl + X + X.transpose() + G2.transpose() * bm.Kr * G2;
+    V12 rest = Kx * d;  // the foundation acts on the displacements themselves
+    M12 Kc = co.J.transpose() * M12(K * co.J) + co.curvature(q);
+    const Mat<T, 12, 3> JY = 0.5 * (co.J.transpose() * inner.Y);
+    for (int b = 0; b < 2; ++b) {
+      Kc.template block<12, 3>(0, 6 * b + 3) -= JY;
+      Kc.template block<3, 12>(6 * b + 3, 0) -= JY.transpose();
+      for (int h = 0; h < 2; ++h) Kc.template block<3, 3>(6 * b + 3, 6 * h + 3) -= 0.25 * inner.H;
+    }
+    o.Kg = Kc - o.Kel;
+    if (loads) { rest += Kl * d; o.Kg += to_global(Kl); }
+    o.r = co.J.transpose() * q + to_axes(rest, R.transpose());
+    const V3 half = 0.5 * (R.transpose() * inner.F), turning = 0.5 * (inner.gt + R.transpose() * inner.M);
+    for (int b = 0; b < 2; ++b) { o.r.template segment<3>(6 * b) -= half; o.r.template segment<3>(6 * b + 3) -= turning; }
+    const M3 turn = co.turn();
+    M12 V = M12::Zero();  // velocities in the turned axes
+    for (int b = 0; b < 2; ++b) {
+      V.template block<3, 3>(6 * b, 6 * b) = turn;
+      V.template block<3, 3>(6 * b + 3, 6 * b + 3) = turn * (b ? co.W2 : co.W1);
+      o.Q.template segment<3>(6 * b) = turn * o.r.template segment<3>(6 * b);
+      o.Q.template segment<3>(6 * b + 3) = turn * co.moment(b, o.r.template segment<3>(6 * b + 3));
+    }
+    o.M = V.transpose() * M12(Ml * V);
+  }
   o.mass = rm.m * L;
   o.moment = o.mass * V3(x1 + ex * (0.5 * L)) + L * (R.transpose() * rm.s) + extra_moment;
   o.mass += extra_mass;
@@ -468,11 +734,18 @@ template <class T> void beam_element(const T* p, const ElemFlags& f, ElemOut<T>&
     return r;
   };
   const V6 q1 = o.Q.template head<6>(), q1l = qlin.template head<6>();
+  M3 to_turned = M3::Identity();
+  if (f.geometric) to_turned = co.turn() * R.transpose();
+  auto turned = [&](const V6& v) -> V6 {
+    if (!f.geometric) return v;
+    V6 w; w << to_turned * v.template head<3>(), to_turned * v.template tail<3>();
+    return w;
+  };
   for (int k = 0; k < ns; ++k) {
     const T x = (*f.stations)[k] * L;
     V6 F = transport(q1, x);
-    V6 D = d.template head<6>();
-    D(1) += x * d(5); D(2) -= x * d(4);
+    V6 D = de.template head<6>();
+    D(1) += x * de(5); D(2) -= x * de(4);
     D -= bm.flex(x, T(0.0)) * q1l;
     D += x * e0; D(1) += 0.5 * x * x * e0(5); D(2) -= 0.5 * x * x * e0(4);
     for (int i = 0; i < 4; ++i) {  // smooth body forces
@@ -486,7 +759,7 @@ template <class T> void beam_element(const T* p, const ElemFlags& f, ElemOut<T>&
         if (lstiff && f.geometric) kk += field_stiffness(rm, a, Pl, f.rotating);
         ft -= kk * (bm.N(xi) * d);
       }
-      F += transport(ft, x - xi) * w;
+      F += transport(turned(ft), x - xi) * w;
     }
     for (const DL& l : dls) {
       if (!(value(l.a) < value(x))) continue;
@@ -495,7 +768,7 @@ template <class T> void beam_element(const T* p, const ElemFlags& f, ElemOut<T>&
         const T xi = l.a + (hi - l.a) * kG4x[i];
         V6 w = V6::Zero();
         w.template head<3>() = (l.w1 + (l.w2 - l.w1) * ((xi - l.a) / (l.b - l.a))) * ((hi - l.a) * kG4w[i]);
-        F += transport(w, x - xi);
+        F += transport(turned(w), x - xi);
         D -= bm.flex(x - xi, T(0.0)) * w;
       }
     }
@@ -504,27 +777,30 @@ template <class T> void beam_element(const T* p, const ElemFlags& f, ElemOut<T>&
       const V6 w = field_force(e.rm, e.a, Pl);
       V6 ft = w;
       if (f.geometric) ft -= e.k * (bm.N(e.x) * d);
-      F += transport(ft, x - e.x);
+      F += transport(turned(ft), x - e.x);
       D -= bm.flex(x - e.x, T(0.0)) * w;
     }
     for (const PL& l : pls) {
       if (!(value(l.x) < value(x))) continue;
-      F += transport(l.F, x - l.x);
+      F += transport(turned(l.F), x - l.x);
       D -= bm.flex(x - l.x, T(0.0)) * l.F;
     }
     F = -F;
     if (f.geometric) {
-      // Moment of the internal force through the deflection.  End moments are conjugate
-      // to the rotation vector, which differs from the true moment by phi x M / 2.
-      const V3 p1 = d.template segment<3>(3), m1 = -q1.template tail<3>();
-      V3 m = F.template tail<3>() + 0.5 * cross<T>(p1, m1);
+      // moment of the internal force through the deflection from the turned axes
+      V3 m = F.template tail<3>();
       for (int i = 0; i < 4; ++i) {
-        const T xi = kG4x[i] * x;
-        const V6 du = bm.dN(xi) * d;
-        m -= cross<T>(V3(du.template head<3>()), force(xi)) * (kG4w[i] * x);
+        const V6 du = bm.dN(kG4x[i] * x) * de;
+        m -= cross<T>(V3(du.template head<3>()), force(kG4x[i] * x)) * (kG4w[i] * x);
       }
-      const V6 ux = bm.N(x) * d;
-      F.template tail<3>() = m - 0.5 * cross<T>(V3(ux.template tail<3>()), m);
+      F.template tail<3>() = m;
+      // displacements with the rigid motion of the turned axes, along the undeformed axes
+      const T h = x - 0.5 * L;
+      const V3 move(0.5 * (up[0] + up[6]), 0.5 * (up[1] + up[7]), 0.5 * (up[2] + up[8]));
+      const V3 a = to_turned.transpose() * D.template head<3>(), b = to_turned.transpose() * D.template tail<3>();
+      const V3 arm = R * V3(co.A1 * ex) * h, tm = R * co.tm;
+      const M3 S = skew(tm);
+      D << a + R * move + arm, b - 0.5 * (S * b) + (S * V3(S * b)) / 12.0 + tm;  // turned back to rotation-vector components
     }
     o.sF[k] = F; o.sD[k] = D;
   }
@@ -537,41 +813,6 @@ template <class T> struct NodeOut {
   T mass;
   Mat<T, 3, 1> moment;
 };
-
-// Coefficients of the rotation matrix R = I + a [t] + b [t]^2 and of the spatial angular
-// velocity w = (I + b [t] + c [t]^2) dt/dt, with first and second derivatives in s = |t|^2.
-// The series is smooth at zero, unlike the trigonometric forms.
-template <class T> struct RotationSeries { T a, b, c, a1, b1, a2, b2; };
-template <class T> RotationSeries<T> rotation_series(const T& s) {
-  RotationSeries<T> r{T(0.0), T(0.0), T(0.0), T(0.0), T(0.0), T(0.0), T(0.0)};
-  double f = 1;  // (-1)^k / (2k + 1)!
-  T p0(1.0), p1(0.0), p2(0.0);  // s^k and its derivatives
-  for (int k = 0; k < 14; ++k) {
-    const double fb = f / (2 * k + 2), fc = fb / (2 * k + 3);
-    r.a += f * p0; r.b += fb * p0; r.c += fc * p0;
-    r.a1 += f * p1; r.b1 += fb * p1; r.a2 += f * p2; r.b2 += fb * p2;
-    p2 = p2 * s + 2.0 * p1; p1 = p1 * s + p0; p0 = p0 * s;
-    f = -fc;
-  }
-  return r;
-}
-
-// Gradient and Hessian in the rotation vector t of  V = -F . R(t) c .
-template <class T>
-void offset_potential(const Mat<T, 3, 1>& c, const Mat<T, 3, 1>& F, const Mat<T, 3, 1>& t,
-                      Mat<T, 3, 1>& g, Mat<T, 3, 3>& H) {
-  using M3 = Mat<T, 3, 3>;
-  auto dot = [](const Mat<T, 3, 1>& x, const Mat<T, 3, 1>& y) -> T { return x(0) * y(0) + x(1) * y(1) + x(2) * y(2); };
-  const T s = dot(t, t), Fc = dot(F, c), Ft = dot(F, t), ct = dot(c, t);
-  const RotationSeries<T> r = rotation_series(s);
-  const Mat<T, 3, 1> g1 = cross<T>(c, F), g2 = F * ct + c * Ft - t * (2.0 * Fc);
-  const T f1 = dot(t, g1), f2 = Ft * ct - s * Fc;
-  const T q1 = r.a1 * f1 + r.b1 * f2, q2 = r.a2 * f1 + r.b2 * f2;
-  g = -(g1 * r.a + g2 * r.b + t * (2.0 * q1));
-  const M3 X = t * (g1 * (2.0 * r.a1) + g2 * (2.0 * r.b1)).transpose(), Y = F * c.transpose();
-  H = -(X + X.transpose() + (Y + Y.transpose()) * r.b + (t * t.transpose()) * (4.0 * q2));
-  for (int i = 0; i < 3; ++i) H(i, i) -= 2.0 * q1 - 2.0 * Fc * r.b;
-}
 
 // Mass matrix of a body carried round by the rotation t, for rates of u and t.
 template <class T> Mat<T, 6, 6> carried_mass(const Mat<T, 6, 6>& M, const Mat<T, 3, 1>& t) {

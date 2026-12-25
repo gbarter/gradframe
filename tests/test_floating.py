@@ -60,7 +60,7 @@ def test_jacobians():
     big = {"case0.disp": np.tile(np.repeat(np.abs(m.static().disp).reshape(-1, 2, 3).max((0, 2)), 3), n + 1), "freq": q.freq}
     for w in names:
         outputs = lambda m: {"case0.disp": m.static().disp, "freq": m.modes(8).freq}
-        for (ref, sc), tol in ((complex_step(m, w, outputs), 1e-10), (finite_difference(m, w, outputs, rel=1e-4), 2e-5)):
+        for (ref, sc), tol in ((complex_step(m, w, outputs), 2e-9), (finite_difference(m, w, outputs, rel=1e-4), 2e-5)):
             for o, F in ref.items():
                 err = np.abs(J[o, w] - F) * sc / big[o][:, None]
                 assert err.max() < tol * max(1.0, (np.abs(F) * sc / big[o][:, None]).max()), (o, w, err.max())

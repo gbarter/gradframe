@@ -133,6 +133,7 @@ class Model {
 
   std::vector<StaticState> static_;
   EigenState modes_, buckling_;
+  int modes_wanted_ = -1; double modes_rtol_ = 0;  // arguments of the last solve_modes
 };
 
 // Constrained sixth-order fit  y/y_tip ~ sum c_k s^k (k=2..6), sum c_k = 1.
