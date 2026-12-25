@@ -255,3 +255,53 @@ def test_messages():
     f.add_case().add_node_force(4, [1.0, 0, 0])
     with pytest.raises(RuntimeError):
         f.build().static()  # no supports
+
+
+def offset_top_mass(offset, soil=None, n=24):
+    """Tower with a heavy top mass beside its axis, which couples side-side bending with torsion."""
+    z = np.linspace(0, 145.0, n + 1)
+    f = Frame.line(np.c_[0 * z, 0 * z, z])
+    s = (z[1:] + z[:-1]) / 290
+    f.set_sections(**tube(10 - 3.5 * s, 0.05 - 0.025 * s, 2e11, 7.93e10, 7800.0))
+    f.add_mass(n, 1.0e6, cg=(offset, 0, 4.0), inertia=(1.0e8, 1.0e8, 9.0e7, 0, 0, 0))
+    if soil is None:
+        f.fix(0)
+    else:
+        f.add_node_matrix(0, K=np.diag([soil, soil, 1e12, 2e3 * soil, 2e3 * soil, 1e12]))
+    f.add_case()
+    return f
+
+
+def test_second_side_side_mode_with_torsion():
+    """Some torsion in the second bending mode is no reason to take the third one."""
+    q = offset_top_mass(-6.0).build().modes(12)
+    ss = np.flatnonzero(q.family == 1)
+    assert 0.1 < q.family_energy[ss[1], 2] < 0.3
+    fits = q.elastodyn("tower")
+    assert [fits["TwSSM1Sh"].mode, fits["TwSSM2Sh"].mode] == ss[:2].tolist()
+
+
+def test_fits():
+    q = offset_top_mass(-5.0).build().modes(8)
+    with pytest.raises(ValueError, match="request more modes"):
+        q.fits(0, 6)
+    short = q.fits(0, 6, strict=False)
+    assert 2 <= len(short) < 6
+    for family in range(3):
+        for fit in q.fits(family, 1):
+            assert abs(fit.coeffs.sum() - 1) < 1e-12
+    # twist relative to the base
+    m = q["torsion1"]
+    s = np.linspace(0, 1, 25)
+    y = (s[:, None] ** np.arange(2, 7)) @ q.polynomial(m).coeffs
+    twist = q.shapes[m, :, 5] / q.shapes[m, -1, 5]
+    assert np.sqrt(np.mean((y - twist) ** 2)) < 0.12
+
+
+def test_fits_with_soft_soil():
+    """The first modes on soft soil bend the soil more than the tower, but are tower modes nevertheless."""
+    q = offset_top_mass(-5.0, soil=1e7).build().modes(10)
+    first = np.flatnonzero(q.family == 0)[0]
+    assert q.is_rigid[first]
+    assert q.fits(0, 1, supports=True)[0].mode == first
+    assert q.fits(0, 1)[0].mode != first
