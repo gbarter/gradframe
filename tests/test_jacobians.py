@@ -200,3 +200,33 @@ def test_mode_stiffness_is_the_tangent(general):
     K = np.asarray(m._m.stiffness(0).todense())[np.ix_(free, free)]
     J = m.jacobian("case0.disp", "case0.node_force")["case0.disp", "case0.node_force"][np.ix_(free, free)]
     np.testing.assert_allclose(K @ J, np.eye(len(free)), atol=1e-8)
+
+
+@pytest.mark.parametrize("general", [False, True])
+@pytest.mark.parametrize("geometric", [False, True])
+def test_products_with_directions(general, geometric):
+    """Linearization.product against the whole Jacobian, for all inputs and for a few."""
+    m = kitchen_sink(general, geometric).build(stations=(0.0, 0.3, 1.0))
+    m.modes(6)
+    of = STATIC + ["freq", "shapes"]
+    J = m.jacobian(of)
+    rng = np.random.default_rng(0)
+    dx = {w: rng.uniform(-1, 1, (J["mass", w].shape[1], 3)) * (1 + np.abs(m.get(w)).reshape(-1, 1)) for w in m.inputs}
+    for some in (list(dx), ["xyz", "section"], ["case0.node_force"]):
+        for names in (of, ["freq"]):  # frequencies alone take another path
+            y = m.linearize(names, some).product({w: dx[w] for w in some}, 3)
+            for o in names:
+                terms = [J[o, w] @ dx[w] for w in some]
+                np.testing.assert_allclose(y[o], sum(terms), rtol=0, atol=1e-8 * np.max(sum(np.abs(t) for t in terms)) + 1e-20, err_msg=o)
+
+
+def test_products_for_buckling():
+    m = Frame.line(np.c_[np.zeros(9), np.zeros(9), np.linspace(0, 20, 9)])
+    m.fix(0).set_sections(**tube(0.5, 0.01, **STEEL))
+    m.add_case().add_node_force(8, [0, 0, -1e5])
+    m = m.build()
+    m.buckling(2)
+    J = m.jacobian("buckling")
+    dx = {w: np.ones((J["buckling", w].shape[1], 1)) for w in ("section", "case0.node_force")}
+    y = m.linearize("buckling", list(dx)).product(dx)["buckling"]
+    np.testing.assert_allclose(y, sum(J["buckling", w] @ v for w, v in dx.items()), rtol=1e-9)
