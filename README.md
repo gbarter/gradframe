@@ -62,6 +62,20 @@ dfit = q.polynomial_jacobian(fits["TwFAM1Sh"], "section")
 
 `gradframe.omdao.FrameComp` wraps a model as an OpenMDAO component.
 
+### Dynamic analyses and adjoints
+
+`matrices()` gives the stiffness and mass matrices at the solution of a load case, and `reverse()` the derivatives of a
+weighted sum of any outputs with respect to all inputs, at a cost that hardly depends on the number of either. In a
+frequency domain analysis with `Z(w) = K + i w B - w^2 M`, responses `X(w)` and adjoint vectors `Y(w)`, the sums over all
+frequencies are the weights, so that one product serves them all:
+
+```python
+A = m.matrices()                           # A.stiffness, A.mass_matrix, and those of the elements
+WK = -np.einsum("fi,fj->ij", Y, X).real
+WM = np.einsum("f,fi,fj->ij", w**2, Y, X).real
+g = m.reverse({"case0.stiffness": WK, "case0.mass_matrix": WM})  # {"section": array, "xyz": array, ...}
+```
+
 ## Floating turbines
 
 ```python
