@@ -101,3 +101,17 @@ def test_wrong_input():
         m.reverse({"case0.shape": 1.0})
     with pytest.raises(ValueError):
         m.reverse({"case0.stiffness": np.ones(3)})
+
+
+def test_several_sets_of_weights():
+    m, rng = model(True, True), np.random.default_rng(6)
+    m.modes(5)
+    y = m.matrices()
+    W = lambda x: rng.normal(size=x.shape) / np.abs(x).max()
+    sets = [{"case0.stiffness": W(y.stiffness), "case0.section_forces": rng.normal(size=m.static().section_forces.shape)},
+            {"case0.element_mass_matrix": W(y.element_mass_matrix)}, {}, {"mass": 2.0, "case0.reactions": rng.normal(size=6 * m.n_nodes)},
+            {"freq": rng.normal(size=5), "cg": np.ones(3)}]
+    together = m.reverse(sets)
+    for i, w in enumerate(sets):
+        for name, g in m.reverse(w).items():
+            np.testing.assert_allclose(together[name][i], g, rtol=1e-10, atol=1e-13 * np.abs(g).max(), err_msg=name)
